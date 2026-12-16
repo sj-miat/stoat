@@ -76,34 +76,11 @@ SvdFitResult AnovaSvd::compute_rss(const Eigen::MatrixXd& X,
             X.col(static_cast<Eigen::Index>(cols[j]));
     }
 
-    // SVD for rank-revealing least squares.
-    Eigen::JacobiSVD<Eigen::MatrixXd> svd(
-        X_sub, Eigen::ComputeThinU | Eigen::ComputeThinV);
-    const Eigen::VectorXd& singular_values = svd.singularValues();
-
-    // Numerical rank: count singular values above the relative threshold.
-    const double max_sv = singular_values.maxCoeff();
-    const double threshold = svd_tolerance * max_sv;
-    std::size_t rank = 0;
-    for (int i = 0; i < singular_values.size(); ++i) {
-        if (singular_values(i) > threshold) {
-            ++rank;
-        }
-    }
-
-    // Pseudoinverse solve using only significant singular values.
-    const Eigen::MatrixXd& U = svd.matrixU();
-    const Eigen::MatrixXd& V = svd.matrixV();
-    Eigen::VectorXd beta = Eigen::VectorXd::Zero(X_sub.cols());
-    for (std::size_t i = 0; i < rank; ++i) {
-        const double uTy = U.col(static_cast<Eigen::Index>(i)).dot(Y);
-        beta += (uTy / singular_values(static_cast<Eigen::Index>(i))) *
-                V.col(static_cast<Eigen::Index>(i));
-    }
-
-    const Eigen::VectorXd residuals = Y - X_sub * beta;
-    result.rss = residuals.squaredNorm();
-    result.rank = rank;
+    // Work in an orthonormal basis of the space spanned by the selected
+    // predictors (thin SVD): rank and projection/RSS are computed in that basis.
+    const SvdDecomposition svd(X_sub, svd_tolerance);
+    result.rss = svd.rss(Y);
+    result.rank = svd.rank();
     return result;
 }
 
@@ -352,26 +329,12 @@ LogisticFitResult LogisticRegressionLrt::fit(const Eigen::MatrixXd& X,
             X.col(static_cast<Eigen::Index>(cols[j]));
     }
 
-    // SVD for rank-revealing basis of span(X_sub).
-    // U_r (n_samples x rank) is an orthonormal basis for the column space.
-    Eigen::JacobiSVD<Eigen::MatrixXd> svd(
-        X_sub, Eigen::ComputeThinU | Eigen::ComputeThinV);
-    const Eigen::MatrixXd& U = svd.matrixU();
-    const Eigen::VectorXd& singular_values = svd.singularValues();
-
-    // Numerical rank: count singular values above the relative threshold.
-    const double max_sv = singular_values.maxCoeff();
-    const double threshold = svd_tolerance * max_sv;
-    std::size_t rank = 0;
-    for (int i = 0; i < singular_values.size(); ++i) {
-        if (singular_values(i) > threshold) {
-            ++rank;
-        }
-    }
-
-    // Orthonormal basis for span(X_sub): first `rank` columns of U.
-    const Eigen::MatrixXd U_r =
-        U.block(0, 0, U.rows(), static_cast<Eigen::Index>(rank));
+    // Work in an orthonormal basis of the space spanned by the selected
+    // predictors (thin SVD). U_r = basis() has orthonormal columns spanning
+    // Im(X_sub); the model is optimized over gamma with eta = U_r * gamma.
+    const SvdDecomposition svd(X_sub, svd_tolerance);
+    const Eigen::MatrixXd U_r = svd.basis();
+    const std::size_t rank = svd.rank();
 
     // Optimize negative log-likelihood with Dlib in the SVD basis.
     // We optimize over gamma (size = rank) where eta = U_r * gamma.
