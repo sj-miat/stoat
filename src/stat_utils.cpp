@@ -28,6 +28,78 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 namespace stoat {
 
+SvdDecomposition::SvdDecomposition(const Eigen::MatrixXd& X, double svd_tolerance)
+    : tolerance_(svd_tolerance),
+      n_rows_(static_cast<std::size_t>(X.rows())),
+      n_cols_(static_cast<std::size_t>(X.cols())) {
+    if (n_cols_ == 0 || n_rows_ == 0) {
+        U_.resize(static_cast<Eigen::Index>(n_rows_), 0);
+        V_.resize(static_cast<Eigen::Index>(n_cols_), 0);
+        singular_values_.resize(0);
+        rank_ = 0;
+        return;
+    }
+
+    Eigen::JacobiSVD<Eigen::MatrixXd> svd(
+        X, Eigen::ComputeThinU | Eigen::ComputeThinV);
+    U_ = svd.matrixU();
+    V_ = svd.matrixV();
+    singular_values_ = svd.singularValues();
+
+    const double max_sv = (singular_values_.size() > 0)
+                              ? singular_values_.maxCoeff()
+                              : 0.0;
+    const double threshold = tolerance_ * max_sv;
+    rank_ = 0;
+    for (Eigen::Index i = 0; i < singular_values_.size(); ++i) {
+        if (singular_values_(i) > threshold) {
+            ++rank_;
+        }
+    }
+}
+
+std::size_t SvdDecomposition::rank() const noexcept {
+    return rank_;
+}
+
+double SvdDecomposition::tolerance() const noexcept {
+    return tolerance_;
+}
+
+const Eigen::VectorXd& SvdDecomposition::singular_values() const {
+    return singular_values_;
+}
+
+Eigen::MatrixXd SvdDecomposition::basis() const {
+    return U_.leftCols(static_cast<Eigen::Index>(rank_));
+}
+
+Eigen::VectorXd SvdDecomposition::solve(const Eigen::VectorXd& y) const {
+    Eigen::VectorXd beta = Eigen::VectorXd::Zero(static_cast<Eigen::Index>(n_cols_));
+    if (rank_ == 0 || y.size() == 0) {
+        return beta;
+    }
+    for (std::size_t i = 0; i < rank_; ++i) {
+        const Eigen::Index idx = static_cast<Eigen::Index>(i);
+        const double sv = singular_values_(idx);
+        if (sv == 0.0) {
+            continue;
+        }
+        const double uTy = U_.col(idx).dot(y);
+        beta += (uTy / sv) * V_.col(idx);
+    }
+    return beta;
+}
+
+double SvdDecomposition::rss(const Eigen::VectorXd& y) const {
+    if (rank_ == 0 || y.size() == 0) {
+        return y.squaredNorm();
+    }
+    const Eigen::MatrixXd Ur = basis();
+    const Eigen::VectorXd projection = Ur * (Ur.transpose() * y);
+    return (y - projection).squaredNorm();
+}
+
 void IndexList::add(std::size_t index) {
     indices_.insert(index);
 }

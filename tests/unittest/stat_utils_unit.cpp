@@ -5,6 +5,8 @@
 #include <limits>
 #include <vector>
 
+#include <Eigen/Dense>
+
 #include "../../src/stat_utils.hpp"
 
 using stoat::DataInfo;
@@ -13,6 +15,7 @@ using stoat::IndexList;
 using stoat::NbSampleMismatch;
 using stoat::Penalize;
 using stoat::PenalizeMismatch;
+using stoat::SvdDecomposition;
 using stoat::detail::FTest;
 using stoat::detail::LikelihoodRatioTest;
 
@@ -268,6 +271,27 @@ TEST_CASE("FTest matches R pf() on 20 random cases",
     }
 }
 
+TEST_CASE("FTest falls back to F=0 and p=1 for degenerate inputs",
+          "[stat_utils.f_test]") {
+    // No R counterpart: R's pf() returns NA for these non-tests. The
+    // documented fall-back is F = 0 and p = 1.
+    FTest zero_num_df(10.0, 12.0, 0, 5);
+    REQUIRE(zero_num_df.f_value() == 0.0);
+    REQUIRE(zero_num_df.p_value() == 1.0);
+
+    FTest zero_den_df(10.0, 12.0, 2, 0);
+    REQUIRE(zero_den_df.f_value() == 0.0);
+    REQUIRE(zero_den_df.p_value() == 1.0);
+
+    FTest perfect_fit(0.0, 12.0, 2, 5);
+    REQUIRE(perfect_fit.f_value() == 0.0);
+    REQUIRE(perfect_fit.p_value() == 1.0);
+
+    FTest negative_f(12.0, 10.0, 2, 5);
+    REQUIRE(negative_f.f_value() == 0.0);
+    REQUIRE(negative_f.p_value() == 1.0);
+}
+
 // R command used to generate each expected value below:
 //   lr <- 2 * (ll_full - ll_reduced)
 //   p_val <- pchisq(lr, df, lower.tail = FALSE)
@@ -309,6 +333,19 @@ TEST_CASE("LikelihoodRatioTest matches R pchisq() on several cases",
         REQUIRE(std::abs(lrt.statistic() - c.lr_expected) < 1e-9);
         REQUIRE(std::abs(lrt.p_value() - c.p_expected) < 1e-9);
     }
+}
+
+TEST_CASE("LikelihoodRatioTest falls back to LR=0 and p=1 for degenerate inputs",
+          "[stat_utils.lrt]") {
+    // No R counterpart: these are non-tests. The documented fall-back is
+    // LR = 0 and p = 1.
+    LikelihoodRatioTest zero_df(-10.0, -12.0, 0);
+    REQUIRE(zero_df.statistic() == 0.0);
+    REQUIRE(zero_df.p_value() == 1.0);
+
+    LikelihoodRatioTest negative_lr(-12.0, -10.0, 2);
+    REQUIRE(negative_lr.statistic() == 0.0);
+    REQUIRE(negative_lr.p_value() == 1.0);
 }
 
 // ===========================================================================
@@ -384,4 +421,114 @@ TEST_CASE("Custom exceptions derive from std::invalid_argument",
         REQUIRE(std::string(e.what()) ==
                 "Penalize differs between models: supplementary info");
     }
+}
+
+TEST_CASE("SvdDecomposition handles empty model Y~0 (rank 0)", "[stat_utils.svd]") {
+    // R:
+    // Y <- c(1, 2, 3, 4, 5)
+    // fit <- lm(Y ~ 0)
+    // sum(residuals(fit)^2)  # 55
+    Eigen::VectorXd Y(5);
+    Y << 1.0, 2.0, 3.0, 4.0, 5.0;
+
+    Eigen::MatrixXd X_empty(5, 0);
+    SvdDecomposition svd(X_empty);
+
+    REQUIRE(svd.rank() == 0);
+    REQUIRE(svd.basis().rows() == 5);
+    REQUIRE(svd.basis().cols() == 0);
+    REQUIRE(svd.solve(Y).size() == 0);
+    REQUIRE(svd.rss(Y) == Approx(55.0)); // R: sum(Y^2)
+}
+
+TEST_CASE("SvdDecomposition handles intercept-only model Y~1", "[stat_utils.svd]") {
+    // R:
+    // Y <- c(1, 2, 3, 4, 5)
+    // fit <- lm(Y ~ 1)
+    // sum(residuals(fit)^2)  # 10
+    // coef(fit)              # (Intercept) = 3
+    Eigen::MatrixXd X(5, 1);
+    X << 1.0, 1.0, 1.0, 1.0, 1.0;
+    Eigen::VectorXd Y(5);
+    Y << 1.0, 2.0, 3.0, 4.0, 5.0;
+
+    SvdDecomposition svd(X);
+
+    REQUIRE(svd.rank() == 1);
+    REQUIRE(svd.basis().rows() == 5);
+    REQUIRE(svd.basis().cols() == 1);
+    REQUIRE(svd.rss(Y) == Approx(10.0)); // R: sum((Y-mean(Y))^2)
+
+    Eigen::VectorXd beta = svd.solve(Y);
+    REQUIRE(beta.size() == 1);
+    REQUIRE(beta(0) == Approx(3.0)); // R: mean(Y)
+
+    // Projection is constant mean(Y)
+    Eigen::VectorXd projected = svd.basis() * (svd.basis().transpose() * Y);
+    REQUIRE(projected.isApprox(Eigen::VectorXd::Constant(5, 3.0), 1e-12));
+}
+
+TEST_CASE("SvdDecomposition treats a zero design as rank 0", "[stat_utils.svd]") {
+    // R: Y <- c(2, -1, 0.5, 3); sum(residuals(lm(Y ~ 0))^2)  # 14.25
+    Eigen::VectorXd Y(4);
+    Y << 2.0, -1.0, 0.5, 3.0;
+
+    Eigen::MatrixXd X_zero = Eigen::MatrixXd::Zero(4, 2);
+    SvdDecomposition svd_zero(X_zero);
+    REQUIRE(svd_zero.rank() == 0);
+    REQUIRE(svd_zero.basis().cols() == 0);
+    REQUIRE(svd_zero.solve(Y).size() == 2);
+    REQUIRE(svd_zero.solve(Y).norm() == Approx(0.0));
+    REQUIRE(svd_zero.rss(Y) == Approx(14.25)); // R: sum(Y^2)
+}
+
+// R commands used to generate the expected values below:
+//   X <- diag(c(3, 1)); Y <- c(4, 2)
+//   svd(X)$d                                     # 3, 1
+//   sum(residuals(lm(Y ~ 0 + X[,1] + X[,2]))^2)  # 0
+//   sum(residuals(lm(Y ~ 0 + X[,1]))^2)          # 4
+//   coef(lm(Y ~ 0 + X[,1]))                      # 4/3
+TEST_CASE("SvdDecomposition drops singular values below relative tolerance",
+          "[stat_utils.svd]") {
+    Eigen::MatrixXd X(2, 2);
+    X << 3.0, 0.0,
+         0.0, 1.0;
+    Eigen::VectorXd Y(2);
+    Y << 4.0, 2.0;
+
+    SvdDecomposition full(X);
+    REQUIRE(full.rank() == 2);
+    REQUIRE(full.tolerance() == Approx(1e-10));
+    REQUIRE(full.singular_values().size() == 2);
+    REQUIRE(full.singular_values()(0) == Approx(3.0));
+    REQUIRE(full.singular_values()(1) == Approx(1.0));
+    REQUIRE(full.rss(Y) == Approx(0.0));
+
+    // With tolerance 0.5 the second singular value (1 <= 0.5 * 3) is dropped.
+    SvdDecomposition truncated(X, 0.5);
+    REQUIRE(truncated.rank() == 1);
+    REQUIRE(truncated.tolerance() == Approx(0.5));
+    REQUIRE(truncated.basis().cols() == 1);
+    Eigen::VectorXd beta = truncated.solve(Y);
+    REQUIRE(beta(0) == Approx(4.0 / 3.0));
+    REQUIRE(beta(1) == Approx(0.0));
+    REQUIRE(truncated.rss(Y) == Approx(4.0));
+}
+
+TEST_CASE("SvdDecomposition ignores redundant columns when computing RSS",
+          "[stat_utils.svd]") {
+    // R: X <- cbind(1, 1:5, 1:5); Y <- c(1.2, 2.8, 3.1, 5.2, 4.7)
+    //     sum(residuals(lm(Y ~ X[,2]))^2)  # 1.384
+    Eigen::MatrixXd X(5, 3);
+    X << 1, 1, 1,
+         1, 2, 2,
+         1, 3, 3,
+         1, 4, 4,
+         1, 5, 5;
+    Eigen::VectorXd Y(5);
+    Y << 1.2, 2.8, 3.1, 5.2, 4.7;
+
+    SvdDecomposition svd(X);
+    REQUIRE(svd.rank() == 2);
+    REQUIRE(svd.rss(Y) == Approx(1.384).margin(1e-9));
 }

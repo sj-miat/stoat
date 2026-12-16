@@ -34,7 +34,7 @@ using stoat::SvdFitResult;
 //   rss_reduced <- sum(residuals(fit0)^2)       # 19.24
 //   df_num <- 1; df_den <- 2
 //   f_val  <- ((rss_reduced - rss_full) / df_num) / (rss_full / df_den)  # 1200.5
-//   p_val  <- pf(f_val, df_num, df_den, lower.tail = FALSE)
+//   p_val  <- pf(f_val, df_num, df_den, lower.tail = FALSE)  # 0.0008319469
 TEST_CASE("AnovaSvd computes RSS and FTest against R (aov)", "[anova_svd]") {
     Eigen::MatrixXd X(4, 2);
     X << 1, 1,
@@ -60,17 +60,18 @@ TEST_CASE("AnovaSvd computes RSS and FTest against R (aov)", "[anova_svd]") {
 
     const FTest& ft = results.front();
     REQUIRE(ft.f_value() == Approx(1200.5).margin(1e-6));
-    REQUIRE(ft.p_value() > 0.0);
-    REQUIRE(ft.p_value() < 0.01);
+    REQUIRE(ft.p_value() == Approx(0.0008319469).margin(1e-7));
 }
 
-// R commands:
-//   X <- matrix(c(1,1,2, 1,2,3, 1,3,4, 1,4,5), nrow=4, ncol=3)
-//   Y <- c(2.0, 4.0, 6.0, 8.0)
-//   # col3 = col1 + col2, so rank(full) = 2, not 3
-//   fit <- aov(Y ~ X)            # full model
-//   fit0 <- aov(Y ~ 1)           # reduced
-//   anova(fit)                   # verify Df (rank-based)
+// R commands used to generate the expected values below:
+//   X <- cbind(1, 1:4, 2:5)   # col3 = col1 + col2, so rank(full) = 2, not 3
+//   Y <- c(2.1, 3.9, 6.2, 7.8)
+//   rss_full <- sum(residuals(aov(Y ~ X[,2] + X[,3]))^2)  # 0.082
+//   rss_reduced <- sum(residuals(aov(Y ~ 1))^2)           # 18.9
+//   f_val <- ((rss_reduced - rss_full) / 1) / (rss_full / 2)  # 458.9756097561
+//   pf(f_val, 1, 2, lower.tail = FALSE)  # 0.0021716702
+// Using the raw column counts instead of the ranks as degrees of freedom
+// would give F = 114.7439024390 and p = 0.0658682347.
 TEST_CASE("AnovaSvd uses rank not size for degrees of freedom", "[anova_svd]") {
     // Column 2 = column 0 + column 1, so the column space rank is 2, not 3.
     Eigen::MatrixXd X(4, 3);
@@ -79,7 +80,7 @@ TEST_CASE("AnovaSvd uses rank not size for degrees of freedom", "[anova_svd]") {
          1, 3, 4,
          1, 4, 5;
     Eigen::VectorXd Y(4);
-    Y << 2.0, 4.0, 6.0, 8.0;
+    Y << 2.1, 3.9, 6.2, 7.8;
 
     AnovaSvd anova(X, Y);
 
@@ -99,9 +100,8 @@ TEST_CASE("AnovaSvd uses rank not size for degrees of freedom", "[anova_svd]") {
     const FTest& ft = results.front();
     // df_num = rank(full) - rank(reduced) = 2 - 1 = 1 (not 3 - 1 = 2)
     // df_den = n_samples - rank(full) = 4 - 2 = 2 (not 4 - 3 = 1)
-    REQUIRE(ft.f_value() >= 0.0);
-    REQUIRE(ft.p_value() >= 0.0);
-    REQUIRE(ft.p_value() <= 1.0);
+    REQUIRE(ft.f_value() == Approx(458.9756097561).margin(1e-6));
+    REQUIRE(ft.p_value() == Approx(0.0021716702).margin(1e-7));
 }
 
 // Verify that SVD tolerance affects the numerical rank: a near-collinear
@@ -126,16 +126,28 @@ TEST_CASE("AnovaSvd svd_tolerance controls numerical rank", "[anova_svd]") {
     REQUIRE(fit_default.rank == 2);
     REQUIRE(fit_default.rss == Approx(0.0).margin(1e-9));
 
-    // Very high tolerance: the second singular value may drop below the
-    // threshold, reducing the rank. RSS grows because fewer dimensions are
-    // used to fit Y.
+    // R with a relative tolerance of 1.0: no singular value is strictly
+    // greater than max(S), so the fit is Y ~ 0 and
+    // sum(residuals(lm(Y ~ 0))^2) = sum(Y^2) = 30.
     AnovaSvd anova_high_tol(X, Y, 1.0);
     REQUIRE(anova_high_tol.svd_tolerance() == Approx(1.0));
     SvdFitResult fit_high_tol = AnovaSvd::compute_rss(X, Y, both, 1.0);
-    REQUIRE(fit_high_tol.rank <= 2);
-    REQUIRE(fit_high_tol.rss >= fit_default.rss);
+    REQUIRE(fit_high_tol.rank == 0);
+    REQUIRE(fit_high_tol.rss == Approx(30.0).margin(1e-9));
 }
 
+// R commands used to generate the expected values below:
+//   X <- cbind(1, 1:5, c(2,1,4,3,5)); Y <- c(2.2,3.8,6.1,7.9,10.3)
+//   rss_reduced <- sum(residuals(aov(Y ~ 1))^2)  # 41.372
+//   rss1 <- sum(residuals(aov(Y ~ X[,2]))^2)     # 0.163
+//   f1 <- ((rss_reduced - rss1) / 1) / (rss1 / 3)
+//   pf(f1, 1, 3, lower.tail = FALSE)              # 758.4478527607, 0.0001050811
+//   rss2 <- sum(residuals(aov(Y ~ X[,3]))^2)     # 12.811
+//   f2 <- ((rss_reduced - rss2) / 1) / (rss2 / 3)
+//   pf(f2, 1, 3, lower.tail = FALSE)              # 6.6882366716, 0.0813440044
+//   rss3 <- sum(residuals(aov(Y ~ X[,2] + X[,3]))^2)  # 0.042
+//   f3 <- ((rss_reduced - rss3) / 2) / (rss3 / 2)
+//   pf(f3, 2, 2, lower.tail = FALSE)              # 984.0476190476, 0.0010151793
 TEST_CASE("AnovaSvd returns one FTest per full model", "[anova_svd]") {
     Eigen::MatrixXd X(5, 3);
     X << 1, 1, 2,
@@ -144,7 +156,7 @@ TEST_CASE("AnovaSvd returns one FTest per full model", "[anova_svd]") {
          1, 4, 3,
          1, 5, 5;
     Eigen::VectorXd Y(5);
-    Y << 2.0, 4.0, 6.0, 8.0, 10.0;
+    Y << 2.2, 3.8, 6.1, 7.9, 10.3;
 
     AnovaSvd anova(X, Y);
 
@@ -168,14 +180,16 @@ TEST_CASE("AnovaSvd returns one FTest per full model", "[anova_svd]") {
     std::vector<FTest> results = anova.run(reduced, full_models);
 
     REQUIRE(results.size() == 3);
-    for (const FTest& ft : results) {
-        REQUIRE(ft.f_value() >= 0.0);
-        REQUIRE(ft.p_value() >= 0.0);
-        REQUIRE(ft.p_value() <= 1.0);
-    }
+
+    REQUIRE(results[0].f_value() == Approx(758.4478527607).margin(1e-6));
+    REQUIRE(results[0].p_value() == Approx(0.0001050811).margin(1e-7));
+    REQUIRE(results[1].f_value() == Approx(6.6882366716).margin(1e-6));
+    REQUIRE(results[1].p_value() == Approx(0.0813440044).margin(1e-7));
+    REQUIRE(results[2].f_value() == Approx(984.0476190476).margin(1e-5));
+    REQUIRE(results[2].p_value() == Approx(0.0010151793).margin(1e-7));
 }
 
-TEST_CASE("AnovaSdv requires reduced to be included in full", "[anova_svd]") {
+TEST_CASE("AnovaSvd requires reduced to be included in full", "[anova_svd]") {
     Eigen::MatrixXd X(4, 2);
     X << 1, 1,
          1, 2,
@@ -207,6 +221,12 @@ TEST_CASE("AnovaSvd constructor rejects mismatched X and Y", "[anova_svd]") {
     Y << 1.0, 2.0, 3.0, 4.0;
 
     REQUIRE_THROWS_AS(AnovaSvd(X, Y), std::invalid_argument);
+
+    Eigen::MatrixXd X_no_columns(4, 0);
+    Eigen::VectorXd Y_correct_size(4);
+    Y_correct_size << 1.0, 2.0, 3.0, 4.0;
+    REQUIRE_THROWS_AS(AnovaSvd(X_no_columns, Y_correct_size),
+                      std::invalid_argument);
 }
 
 TEST_CASE("AnovaSvd n_samples returns number of rows", "[anova_svd]") {
@@ -255,9 +275,12 @@ TEST_CASE("AnovaSvd compute_rss returns 0 for perfect fit", "[anova_svd]") {
     REQUIRE(fit.rank == 2);
 }
 
-TEST_CASE("AnovaSvd compute_rss with empty indices", "[anova_svd]") {
+// R with no predictors (y ~ 0): y_hat = 0, RSS = sum(Y^2) = 1^2+2^2+3^2+4^2 = 30,
+// rank 0, df_residual = n = 4.
+TEST_CASE("AnovaSvd compute_rss with empty indices predicts zero (rank 0, y~0)",
+          "[anova_svd]") {
     Eigen::VectorXd Y(4);
-    Y << 1.0, 2.0, 3.0, 4.0; // mean = 2.5
+    Y << 1.0, 2.0, 3.0, 4.0;
 
     Eigen::MatrixXd X(4, 2);
     X << 1, 1,
@@ -267,9 +290,40 @@ TEST_CASE("AnovaSvd compute_rss with empty indices", "[anova_svd]") {
 
     IndexList empty;
     SvdFitResult fit = AnovaSvd::compute_rss(X, Y, empty);
-    // RSS = sum((Y - mean(Y))^2) = 5.0, rank = 0
-    REQUIRE(fit.rss == Approx(5.0).margin(1e-9));
+    REQUIRE(fit.rss == Approx(30.0).margin(1e-9)); // R: sum(Y^2)
     REQUIRE(fit.rank == 0);
+}
+
+// R commands used to generate the expected values below:
+//   Y <- c(1.1, 2.9, 5.1, 6.9); x <- 1:4
+//   rss_reduced <- sum(Y^2)                       # 88.07
+//   rss_full <- sum(residuals(aov(Y ~ x))^2)      # 0.032
+//   f_val <- ((rss_reduced - rss_full) / 2) / (rss_full / 2)  # 2600.25
+//   pf(f_val, 2, 2, lower.tail = FALSE)           # 0.0003844306
+TEST_CASE("AnovaSvd::run with an empty reduced model uses Y~0 baseline",
+          "[anova_svd]") {
+    Eigen::MatrixXd X(4, 2);
+    X << 1, 1,
+         1, 2,
+         1, 3,
+         1, 4;
+    Eigen::VectorXd Y(4);
+    Y << 1.1, 2.9, 5.1, 6.9;
+
+    AnovaSvd anova(X, Y);
+
+    IndexList reduced; // empty: y_hat = 0
+
+    IndexList full;
+    full.add(0);
+    full.add(1);
+
+    std::vector<IndexList> full_models{full};
+    std::vector<FTest> results = anova.run(reduced, full_models);
+
+    REQUIRE(results.size() == 1);
+    REQUIRE(results[0].f_value() == Approx(2600.25).margin(1e-6));
+    REQUIRE(results[0].p_value() == Approx(0.0003844306).margin(1e-7));
 }
 
 // ===========================================================================
@@ -313,17 +367,25 @@ TEST_CASE("LogisticRegressionLrt matches R glm + anova(Chisq)",
 
     const LrtResult& res = results.front();
     // Deviance = -2 * (logLik_reduced - logLik_full) ≈ 0.679596
-    REQUIRE(res.deviance == Approx(0.679596).margin(1e-3));
+    REQUIRE(res.deviance == Approx(0.6795961472).margin(1e-5));
     // df_num = rank(full) - rank(reduced) = 2 - 1 = 1
     REQUIRE(res.df_num == 1);
     // df_den = n_samples - rank(full) = 6 - 2 = 4
     REQUIRE(res.df_den == 4);
-    // p-value = P(chi2_1 >= 0.679596) ≈ 0.4096
-    REQUIRE(res.p_value == Approx(0.4096).margin(1e-2));
+    // p-value = P(chi2_1 >= 0.6795961472) ≈ 0.4097258241
+    REQUIRE(res.p_value == Approx(0.4097258241).margin(1e-6));
     REQUIRE(res.p_value >= 0.0);
     REQUIRE(res.p_value <= 1.0);
 }
 
+// R commands used to generate the expected values below:
+//   x1 <- c(0,0,0,0,1,1,1,1); x2 <- c(0,1,0,1,0,1,0,1)
+//   y <- c(0,0,0,1,0,1,1,1); X <- cbind(1, x1, x2)
+//   m0 <- glm(y ~ X[,1], family = binomial())
+//   m1 <- glm(y ~ X[,1] + X[,2], family = binomial())
+//   lr <- 2 * (logLik(m1) - logLik(m0))  # 2.0929925751
+//   pchisq(lr, 1, lower.tail = FALSE)    # 0.1479759594
+//   # with X[,2] + X[,3]: same lr; with all columns: 5.5451774190, p = 0.0625000008
 TEST_CASE("LogisticRegressionLrt returns one LrtResult per full model",
           "[anova_svd.logistic]") {
     Eigen::MatrixXd X(8, 3);
@@ -529,8 +591,9 @@ TEST_CASE("LogisticRegressionLrt fit returns valid log-likelihood",
 
     LogisticFitResult fit = LogisticRegressionLrt::fit(X, Y, full);
 
-    // logL for beta0=logit(1/3), beta1=logit(2/3)-logit(1/3) ≈ -4.159 + adjustment
-    REQUIRE(fit.log_likelihood < 0.0);
+    // R: glm(y ~ x, family = binomial()) with x = c(0,0,0,1,1,1) and
+    // y = c(0,0,1,0,1,1) gives logLik = -3.8190850098.
+    REQUIRE(fit.log_likelihood == Approx(-3.8190850098).margin(1e-5));
     REQUIRE(fit.rank == 2);
     REQUIRE(fit.converged);
 }
@@ -548,10 +611,60 @@ TEST_CASE("LogisticRegressionLrt fit intercept-only",
 
     LogisticFitResult fit = LogisticRegressionLrt::fit(X, Y, intercept_only);
 
-    // p = 0.5, logL = 6 * log(0.5) = -4.158883
-    REQUIRE(fit.log_likelihood == Approx(-4.158883).margin(1e-6));
+    // R: y <- c(0,0,1,0,1,1); as.numeric(logLik(glm(y ~ 1, family=binomial())))
+    //     gives -4.1588830834 (mean(y)=0.5 => intercept => p_hat=0.5)
+    REQUIRE(fit.log_likelihood == Approx(-4.1588830834).margin(1e-6));
     REQUIRE(fit.rank == 1);
     REQUIRE(fit.converged);
+}
+
+// R commands used to generate the expected values below:
+//   y_bal <- c(0,0,0,0,1,1,1,1)  (n=8, balanced)
+//     logLik(glm(y_bal ~ 0, family=binomial())) = -5.545177444479562
+//     logLik(glm(y_bal ~ 1, family=binomial())) = -5.545177444479562
+//     -n*log(2) = -8*log(2) = -5.545177444479562
+//   y_imb <- c(0,0,0,0,0,0,0,1)  (n=8, imbalanced)
+//     logLik(glm(y_imb ~ 0, family=binomial())) = -5.545177444479562
+//     logLik(glm(y_imb ~ 1, family=binomial())) = -3.014161370303737
+TEST_CASE("LogisticRegressionLrt empty vs intercept-only models",
+          "[anova_svd.logistic]") {
+    Eigen::MatrixXd X_bal(8, 1);
+    X_bal.col(0).setOnes();
+    Eigen::VectorXd y_bal(8);
+    y_bal << 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0;
+
+    IndexList none;
+    IndexList intercept;
+    intercept.add(0);
+
+    // Empty predictors: eta = 0, p = 0.5, logL = -n*log(2) regardless of y.
+    LogisticFitResult fit_bal_empty =
+        LogisticRegressionLrt::fit(X_bal, y_bal, none);
+    REQUIRE(fit_bal_empty.log_likelihood == Approx(-8.0 * std::log(2.0)).margin(1e-6));
+    REQUIRE(fit_bal_empty.rank == 0);
+
+    // Balanced y, intercept model: p_hat = 0.5 => logL = -n*log(2).
+    LogisticFitResult fit_bal_intercept =
+        LogisticRegressionLrt::fit(X_bal, y_bal, intercept);
+    REQUIRE(fit_bal_intercept.log_likelihood == Approx(-8.0 * std::log(2.0)).margin(1e-6));
+    REQUIRE(fit_bal_intercept.rank == 1);
+
+    Eigen::MatrixXd X_imb(8, 1);
+    X_imb.col(0).setOnes();
+    Eigen::VectorXd y_imb(8);
+    y_imb << 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0;
+
+    // Empty predictors: eta = 0, p = 0.5, logL = -n*log(2) even if y is imbalanced.
+    LogisticFitResult fit_imb_empty =
+        LogisticRegressionLrt::fit(X_imb, y_imb, none);
+    REQUIRE(fit_imb_empty.log_likelihood == Approx(-8.0 * std::log(2.0)).margin(1e-6));
+    REQUIRE(fit_imb_empty.rank == 0);
+
+    // Imbalanced y, intercept model: p_hat = 1/8 => logL = 7*log(7/8) + log(1/8).
+    LogisticFitResult fit_imb_intercept =
+        LogisticRegressionLrt::fit(X_imb, y_imb, intercept);
+    REQUIRE(fit_imb_intercept.log_likelihood == Approx(-3.0141613703).margin(1e-6));
+    REQUIRE(fit_imb_intercept.rank == 1);
 }
 
 TEST_CASE("LogisticRegressionLrt n_samples and svd_tolerance",
@@ -566,19 +679,18 @@ TEST_CASE("LogisticRegressionLrt n_samples and svd_tolerance",
     REQUIRE(lrt.svd_tolerance() == Approx(1e-10));
 }
 
-// R commands for n=42 test:
-//   set.seed(42)
-//   n <- 42
-//   X <- cbind(1, matrix(rnorm(n * 6), nrow=n))
-//   colnames(X) <- paste0("x", 0:6)
+// R commands for n=42 test (the C++ predictor columns are deterministic):
+//   n <- 42; i <- 0:(n - 1)
+//   X <- cbind(1, sin(i * 0.3), cos(i * 0.5), (i %% 5) / 5,
+//              sin(i * 0.7) * 0.5, cos(i * 0.9) * 0.5, ((i * 3) %% 7) / 7)
 //   beta <- c(0.0, 0.8, -0.5, 0.3, -0.2, 0.1, -0.1)
 //   p <- 1 / (1 + exp(-X %*% beta))
-//   y <- as.numeric(runif(n) < p)
-//   mod_reduit  <- glm(y ~ X[,1] + X[,2] + X[,3], family = binomial())
-//   mod_complet <- glm(y ~ X[,1] + X[,2] + X[,3] + X[,4] + X[,5] + X[,6],
+//   y <- as.numeric((i / n) < as.vector(p))
+//   mod_reduit  <- glm(y ~ X[,1] + X[,2] + X[,3] + X[,4], family = binomial())
+//   mod_complet <- glm(y ~ X[,1] + X[,2] + X[,3] + X[,4] + X[,5] + X[,6] + X[,7],
 //                      family = binomial())
 //   anova(mod_reduit, mod_complet, test = "Chisq")
-//   # Expected: df_num = 3, df_den = 42 - 7 = 35
+//   # Expected: LR = 7.7163023297, p = 0.0522535894, df_num = 3, df_den = 35
 TEST_CASE("LogisticRegressionLrt n=42 reduced=4cols full=7cols",
           "[anova_svd.logistic]") {
     const std::size_t n = 42;
@@ -646,18 +758,18 @@ TEST_CASE("LogisticRegressionLrt n=42 reduced=4cols full=7cols",
     REQUIRE(res.df_den == 35);
 }
 
-// R commands for n=62 test:
-//   set.seed(62)
-//   n <- 62
-//   X <- cbind(1, matrix(rnorm(n * 6), nrow=n))
+// R commands for n=62 test (the C++ predictor columns are deterministic):
+//   n <- 62; i <- 0:(n - 1)
+//   X <- cbind(1, sin(i * 0.25), cos(i * 0.4), (i %% 6) / 6,
+//              sin(i * 0.6) * 0.4, cos(i * 0.8) * 0.4, ((i * 5) %% 9) / 9)
 //   beta <- c(0.0, 0.6, -0.4, 0.2, -0.1, 0.15, -0.05)
 //   p <- 1 / (1 + exp(-X %*% beta))
-//   y <- as.numeric(runif(n) < p)
-//   mod_reduit  <- glm(y ~ X[,1] + X[,2] + X[,3], family = binomial())
-//   mod_complet <- glm(y ~ X[,1] + X[,2] + X[,3] + X[,4] + X[,5] + X[,6],
+//   y <- as.numeric((i / n) < as.vector(p))
+//   mod_reduit  <- glm(y ~ X[,1] + X[,2] + X[,3] + X[,4], family = binomial())
+//   mod_complet <- glm(y ~ X[,1] + X[,2] + X[,3] + X[,4] + X[,5] + X[,6] + X[,7],
 //                      family = binomial())
 //   anova(mod_reduit, mod_complet, test = "Chisq")
-//   # Expected: df_num = 3, df_den = 62 - 7 = 55
+//   # Expected: LR = 1.1028474645, p = 0.7763867392, df_num = 3, df_den = 55
 TEST_CASE("LogisticRegressionLrt n=62 reduced=4cols full=7cols",
           "[anova_svd.logistic]") {
     const std::size_t n = 62;
@@ -720,15 +832,16 @@ TEST_CASE("LogisticRegressionLrt n=62 reduced=4cols full=7cols",
     REQUIRE(res.df_den == 55);
 }
 
-// R commands for multiple full models test:
-//   set.seed(7)
-//   n <- 50
-//   X <- cbind(1, matrix(rnorm(n * 5), nrow=n))
-//   y <- as.numeric(runif(n) < 1 / (1 + exp(-X %*% c(0, 0.5, -0.3, 0.2, -0.1, 0.05))))
-//   mod_reduit  <- glm(y ~ X[,1], family = binomial())
-//   mod_full1   <- glm(y ~ X[,1] + X[,2], family = binomial())
-//   mod_full2   <- glm(y ~ X[,1] + X[,2] + X[,3], family = binomial())
-//   mod_full3   <- glm(y ~ X[,1] + X[,2] + X[,3] + X[,4] + X[,5],
+// R commands for multiple full models test (deterministic C++ columns):
+//   n <- 50; i <- 0:(n - 1)
+//   X <- cbind(1, sin(i * 0.2), cos(i * 0.3), (i %% 4) / 4,
+//              sin(i * 0.5) * 0.3, cos(i * 0.7) * 0.3)
+//   p <- 1 / (1 + exp(-X %*% c(0, 0.5, -0.3, 0.2, -0.1, 0.05)))
+//   y <- as.numeric((i / n) < as.vector(p))
+//   mod_reduit  <- glm(y ~ X[,1] + X[,2], family = binomial())
+//   mod_full1   <- glm(y ~ X[,1] + X[,2] + X[,3], family = binomial())
+//   mod_full2   <- glm(y ~ X[,1] + X[,2] + X[,3] + X[,4], family = binomial())
+//   mod_full3   <- glm(y ~ X[,1] + X[,2] + X[,3] + X[,4] + X[,5] + X[,6],
 //                      family = binomial())
 //   anova(mod_reduit, mod_full1, test = "Chisq")
 //   anova(mod_reduit, mod_full2, test = "Chisq")
@@ -1001,4 +1114,71 @@ TEST_CASE("LogisticRegressionLrt::run checks penalize/DataInfo/nb_sample",
 
     std::vector<IndexList> full_models{full};
     REQUIRE_NOTHROW(lrt.run(reduced, full_models));
+}
+
+TEST_CASE("AnovaSvd compute_rss matches R for model Y ~ 0 (selected zero column)", "[anova_svd]") {
+    // R:
+    // Y <- c(1, 2, 3, 4, 5)
+    // fit <- lm(Y ~ 0)
+    // sum(residuals(fit)^2)  # 55
+    // df.residual(fit)       # 5
+    Eigen::VectorXd Y(5);
+    Y << 1.0, 2.0, 3.0, 4.0, 5.0;
+
+    // Model with a selected predictor column that is identically zero:
+    // numerical rank is 0, so the fit is equivalent to Y ~ 0.
+    // Note: the IndexList is not empty (it contains column 0); this exercises
+    // the SVD rank-0 path, distinct from the empty-IndexList special case.
+    Eigen::MatrixXd X = Eigen::MatrixXd::Zero(5, 1);
+    IndexList zero_col;
+    zero_col.add(0); // selects column 0 (all zeros), not an empty model selection
+
+    SvdFitResult fit = AnovaSvd::compute_rss(X, Y, zero_col);
+    REQUIRE(fit.rss == Approx(55.0).margin(1e-9)); // R: sum(Y^2)
+    REQUIRE(fit.rank == 0);
+    REQUIRE(fit.nb_sample == 5);
+}
+
+TEST_CASE("AnovaSvd compute_rss matches R for model Y ~ 1 (intercept only)", "[anova_svd]") {
+    // R:
+    // Y <- c(1, 2, 3, 4, 5)
+    // fit <- lm(Y ~ 1)
+    // sum(residuals(fit)^2)  # 10
+    // coef(fit)              # (Intercept) = 3
+    // df.residual(fit)       # 4
+    Eigen::VectorXd Y(5);
+    Y << 1.0, 2.0, 3.0, 4.0, 5.0;
+
+    Eigen::MatrixXd X(5, 1);
+    X.col(0).setOnes();
+    IndexList intercept_only;
+    intercept_only.add(0);
+
+    SvdFitResult fit = AnovaSvd::compute_rss(X, Y, intercept_only);
+    REQUIRE(fit.rss == Approx(10.0).margin(1e-9)); // R: sum((Y-mean(Y))^2)
+    REQUIRE(fit.rank == 1);
+    REQUIRE(fit.nb_sample == 5);
+}
+
+// R commands used to generate the expected values below:
+//   X <- cbind(1, 1:5, 1:5); Y <- c(1.2, 2.8, 3.1, 5.2, 4.7)
+//   sum(residuals(lm(Y ~ X[,2]))^2)  # 1.384 (duplicated column adds no rank)
+//   sum(residuals(lm(Y ~ 1))^2)      # 10.22
+TEST_CASE("AnovaSvd compute_rss ignores a duplicated column", "[anova_svd]") {
+    Eigen::MatrixXd X(5, 3);
+    X << 1, 1, 1,
+         1, 2, 2,
+         1, 3, 3,
+         1, 4, 4,
+         1, 5, 5;
+    Eigen::VectorXd Y(5);
+    Y << 1.2, 2.8, 3.1, 5.2, 4.7;
+
+    IndexList all_columns;
+    all_columns.add({0, 1, 2});
+
+    SvdFitResult fit = AnovaSvd::compute_rss(X, Y, all_columns);
+    REQUIRE(fit.rank == 2);
+    REQUIRE(fit.rss == Approx(1.384).margin(1e-9));
+    REQUIRE(fit.nb_sample == 5);
 }

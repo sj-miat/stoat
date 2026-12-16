@@ -64,9 +64,8 @@ SvdFitResult AnovaSvd::compute_rss(const Eigen::MatrixXd& X,
     SvdFitResult result{0.0, 0, DataInfo{}, static_cast<std::size_t>(Y.size())};
 
     if (cols.empty()) {
-        // No predictors: residual = deviation from the mean of Y.
-        const double y_mean = Y.sum() / static_cast<double>(Y.size());
-        result.rss = (Y.array() - y_mean).square().sum();
+        // No predictors: prediction is 0, RSS = sum(Y^2), rank 0.
+        result.rss = Y.squaredNorm();
         result.rank = 0;
         return result;
     }
@@ -338,14 +337,9 @@ LogisticFitResult LogisticRegressionLrt::fit(const Eigen::MatrixXd& X,
     }
 
     if (cols.empty()) {
-        // Intercept-only model: p = mean(y_binary), log-likelihood is closed
-        // form.
-        const double p = y_binary.mean();
-        const double p_clipped = std::min(std::max(p, 1e-15), 1.0 - 1e-15);
+        // No predictors: eta = 0, p = 0.5, logL = -n * ln(2).
         fit_result.log_likelihood =
-            (y_binary.array() * std::log(p_clipped)
-             + (1.0 - y_binary.array()) * std::log(1.0 - p_clipped))
-                .sum();
+            -static_cast<double>(y_binary.size()) * std::log(2.0);
         fit_result.rank = 0;
         fit_result.converged = true;
         return fit_result;

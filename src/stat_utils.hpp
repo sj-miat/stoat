@@ -24,6 +24,8 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #include <string>
 #include <vector>
 
+#include <Eigen/Dense>
+
 namespace stoat {
 
 /// Penalization method used when fitting a logistic regression model.
@@ -76,6 +78,41 @@ struct PenalizeMismatch : public ModelComparisonError {
     explicit PenalizeMismatch(const std::string& msg = "")
         : ModelComparisonError("Penalize differs between models" +
                                (msg.empty() ? "" : ": " + msg)) {}
+};
+
+/// SVD-based decomposition of a design matrix.
+///
+/// Computes a thin Jacobi SVD once and exposes the numerical rank and
+/// operations derived from it (orthonormal basis, least-squares solve, RSS).
+/// Singular values <= svd_tolerance * max(singular_value) are treated as zero.
+/// Robust to empty, null, or (almost) rank-deficient matrices.
+class SvdDecomposition {
+public:
+    explicit SvdDecomposition(const Eigen::MatrixXd& X, double svd_tolerance = 1e-10);
+
+    std::size_t rank() const noexcept;
+    double tolerance() const noexcept;
+    const Eigen::VectorXd& singular_values() const;
+
+    // Orthonormal basis of Im(X): U_r = U.leftCols(rank()), size n x rank.
+    Eigen::MatrixXd basis() const;
+
+    // Least-squares solution via truncated pseudo-inverse (size p). For rank 0
+    // returns a zero vector.
+    Eigen::VectorXd solve(const Eigen::VectorXd& y) const;
+
+    // Residual sum of squares: ||y - projection(y)||^2 with projection on Im(X).
+    // For rank 0 (including empty/zero matrix) returns ||y||^2.
+    double rss(const Eigen::VectorXd& y) const;
+
+private:
+    Eigen::MatrixXd U_;
+    Eigen::MatrixXd V_;
+    Eigen::VectorXd singular_values_;
+    std::size_t rank_ = 0;
+    double tolerance_ = 1e-10;
+    std::size_t n_rows_ = 0;
+    std::size_t n_cols_ = 0;
 };
 
 /// IndexList manages a set of std::size_t indices without duplicates.
