@@ -550,6 +550,22 @@ TEST_CASE("sigmoid_log_terms matches p/log(p)/log(1-p) robustly", "[stat_utils.s
     REQUIRE(tn.log_p == Approx(std::log(tn.p)).margin(1e-15));
     REQUIRE(tn.log_1m_p == Approx(std::log(1.0 - tn.p)).margin(1e-15));
 
+    // Symmetry: sigma(-x) = 1 - sigma(x), and log-domain swaps.
+    for (const double x : {-1000.0, -60.0, -2.0, -0.3, 0.0, 0.7, 2.0, 60.0, 1000.0}) {
+        const stoat::SigmoidLogTerms tx = stoat::sigmoid_log_terms(x);
+        const stoat::SigmoidLogTerms tnx = stoat::sigmoid_log_terms(-x);
+        REQUIRE(tnx.p == Approx(1.0 - tx.p).margin(1e-15));
+        REQUIRE(tnx.log_p == Approx(tx.log_1m_p).margin(1e-15));
+        REQUIRE(tnx.log_1m_p == Approx(tx.log_p).margin(1e-15));
+    }
+
+    // Agreement with tanh form: sigmoid(x) = (1 + tanh(x/2)) / 2.
+    for (const double x : {-1000.0, -60.0, -2.0, 0.0, 2.0, 60.0, 1000.0}) {
+        const stoat::SigmoidLogTerms t = stoat::sigmoid_log_terms(x);
+        const double p_tanh = 0.5 * (1.0 + std::tanh(0.5 * x));
+        REQUIRE(t.p == Approx(p_tanh).margin(1e-15));
+    }
+
     // Large magnitude |x| > 50: stable (no NaN/Inf), logs consistent.
     for (const double x : {50.0, -50.0, 60.0, -60.0}) {
         const stoat::SigmoidLogTerms t = stoat::sigmoid_log_terms(x);

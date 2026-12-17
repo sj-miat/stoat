@@ -177,19 +177,10 @@ public:
     double operator()(const dlib::matrix<double, 0, 1>& gamma) const {
         const Eigen::VectorXd gamma_eigen = to_eigen(gamma);
         const Eigen::VectorXd eta = U_basis_ * gamma_eigen;
-        // Numerically stable sigmoid: p = 1 / (1 + exp(-eta))
-        Eigen::VectorXd p = eta.unaryExpr([](double v) {
-            if (v >= 0.0) {
-                return 1.0 / (1.0 + std::exp(-v));
-            } else {
-                const double ev = std::exp(v);
-                return ev / (1.0 + ev);
-            }
-        });
-        // Avoid log(0)
-        p = p.array().min(1.0 - 1e-15).max(1e-15);
-        const double nll = -(y_.array() * p.array().log()
-                             + (1.0 - y_.array()) * (1.0 - p.array()).log())
+        // Numerically stable sigmoid/log-domain terms (log1p-based, no clamp).
+        const SigmoidLogTermsVec t = sigmoid_log_terms(eta);
+        const double nll = -(y_.array() * t.log_p.array()
+                             + (1.0 - y_.array()) * t.log_1m_p.array())
                                .sum();
         return nll;
     }
@@ -199,15 +190,9 @@ public:
         const dlib::matrix<double, 0, 1>& gamma) const {
         const Eigen::VectorXd gamma_eigen = to_eigen(gamma);
         const Eigen::VectorXd eta = U_basis_ * gamma_eigen;
-        Eigen::VectorXd p = eta.unaryExpr([](double v) {
-            if (v >= 0.0) {
-                return 1.0 / (1.0 + std::exp(-v));
-            } else {
-                const double ev = std::exp(v);
-                return ev / (1.0 + ev);
-            }
-        });
-        const Eigen::VectorXd residuals = p - y_;
+        // Use p from stable sigmoid/log-domain terms (shared computation basis).
+        const SigmoidLogTermsVec t = sigmoid_log_terms(eta);
+        const Eigen::VectorXd residuals = t.p - y_;
         const Eigen::VectorXd grad_eigen = U_basis_.transpose() * residuals;
         return to_dlib(grad_eigen);
     }
@@ -361,18 +346,10 @@ LogisticFitResult LogisticRegressionLrt::fit(const Eigen::MatrixXd& X,
 
     // Compute log-likelihood at optimum: eta = U_r * gamma.
     const Eigen::VectorXd eta = U_r * gamma;
-    Eigen::VectorXd p = eta.unaryExpr([](double v) {
-        if (v >= 0.0) {
-            return 1.0 / (1.0 + std::exp(-v));
-        } else {
-            const double ev = std::exp(v);
-            return ev / (1.0 + ev);
-        }
-    });
-    p = p.array().min(1.0 - 1e-15).max(1e-15);
+    const SigmoidLogTermsVec t = sigmoid_log_terms(eta);
     const double log_likelihood =
-        (y_binary.array() * p.array().log()
-         + (1.0 - y_binary.array()) * (1.0 - p.array()).log())
+        (y_binary.array() * t.log_p.array()
+         + (1.0 - y_binary.array()) * t.log_1m_p.array())
             .sum();
 
     fit_result.log_likelihood = log_likelihood;
