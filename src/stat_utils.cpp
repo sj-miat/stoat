@@ -56,6 +56,12 @@ SigmoidLogTermsVec sigmoid_log_terms(const Eigen::VectorXd& eta) {
     return out;
 }
 
+double log_likelihood(const Eigen::VectorXd& y, const SigmoidLogTermsVec& terms) {
+    return (y.array() * terms.log_p.array()
+            + (1.0 - y.array()) * terms.log_1m_p.array())
+        .sum();
+}
+
 // ------------------------ SVD decomposition ------------------------
 
 SvdDecomposition::SvdDecomposition(const Eigen::MatrixXd& X, double svd_tolerance)

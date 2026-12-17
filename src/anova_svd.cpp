@@ -63,13 +63,6 @@ SvdFitResult AnovaSvd::compute_rss(const Eigen::MatrixXd& X,
 
     SvdFitResult result{0.0, 0, DataInfo{}, static_cast<std::size_t>(Y.size())};
 
-    if (cols.empty()) {
-        // No predictors: prediction is 0, RSS = sum(Y^2), rank 0.
-        result.rss = Y.squaredNorm();
-        result.rank = 0;
-        return result;
-    }
-
     Eigen::MatrixXd X_sub(X.rows(), cols.size());
     for (std::size_t j = 0; j < cols.size(); ++j) {
         X_sub.col(static_cast<Eigen::Index>(j)) =
@@ -149,6 +142,14 @@ double AnovaSvd::svd_tolerance() const noexcept {
 
 namespace {
 
+Eigen::VectorXd linear_predictor(const Eigen::MatrixXd& basis,
+                                 const Eigen::VectorXd& gamma) {
+    if (basis.cols() == 0) {
+        return Eigen::VectorXd::Zero(basis.rows());
+    }
+    return basis * gamma;
+}
+
 /// Objective function for logistic regression: negative log-likelihood with
 /// closed-form gradient, wrapped for Dlib optimization.
 ///
@@ -175,21 +176,19 @@ public:
 
     /// Negative log-likelihood value at gamma.
     double operator()(const dlib::matrix<double, 0, 1>& gamma) const {
-        const Eigen::VectorXd gamma_eigen = to_eigen(gamma);
-        const Eigen::VectorXd eta = U_basis_ * gamma_eigen;
+        const Eigen::VectorXd eta = linear_predictor(U_basis_, to_eigen(gamma));
         // Numerically stable sigmoid/log-domain terms (log1p-based, no clamp).
         const SigmoidLogTermsVec t = sigmoid_log_terms(eta);
-        const double nll = -(y_.array() * t.log_p.array()
-                             + (1.0 - y_.array()) * t.log_1m_p.array())
-                               .sum();
-        return nll;
+        return -log_likelihood(y_, t);
     }
 
     /// Gradient of the negative log-likelihood at gamma.
     dlib::matrix<double, 0, 1> gradient(
         const dlib::matrix<double, 0, 1>& gamma) const {
-        const Eigen::VectorXd gamma_eigen = to_eigen(gamma);
-        const Eigen::VectorXd eta = U_basis_ * gamma_eigen;
+        if (U_basis_.cols() == 0) {
+            return to_dlib(Eigen::VectorXd::Zero(0));
+        }
+        const Eigen::VectorXd eta = linear_predictor(U_basis_, to_eigen(gamma));
         // Use p from stable sigmoid/log-domain terms (shared computation basis).
         const SigmoidLogTermsVec t = sigmoid_log_terms(eta);
         const Eigen::VectorXd residuals = t.p - y_;
@@ -298,15 +297,6 @@ LogisticFitResult LogisticRegressionLrt::fit(const Eigen::MatrixXd& X,
             (Y(static_cast<Eigen::Index>(i)) > (y_min + y_max) / 2.0) ? 1.0 : 0.0;
     }
 
-    if (cols.empty()) {
-        // No predictors: eta = 0, p = 0.5, logL = -n * ln(2).
-        fit_result.log_likelihood =
-            -static_cast<double>(y_binary.size()) * std::log(2.0);
-        fit_result.rank = 0;
-        fit_result.converged = true;
-        return fit_result;
-    }
-
     // Build sub-design matrix.
     Eigen::MatrixXd X_sub(X.rows(), cols.size());
     for (std::size_t j = 0; j < cols.size(); ++j) {
@@ -334,25 +324,27 @@ LogisticFitResult LogisticRegressionLrt::fit(const Eigen::MatrixXd& X,
         return objective.gradient(g);
     };
 
-    dlib::find_min(
-        dlib::bfgs_search_strategy(),
-        dlib::objective_delta_stop_strategy(1e-7),
-        nll_fn,
-        nll_grad,
-        gamma_dlib,
-        -1e100);
+    // With rank == 0 the model has no parameter: eta is zero for every sample,
+    // so the negative log-likelihood is constant. Skipping the optimizer also
+    // avoids a BLAS error from dlib on a zero-length parameter vector;
+    // gamma_dlib stays at its zero initialization.
+    if (rank > 0) {
+        dlib::find_min(
+            dlib::bfgs_search_strategy(),
+            dlib::objective_delta_stop_strategy(1e-7),
+            nll_fn,
+            nll_grad,
+            gamma_dlib,
+            -1e100);
+    }
 
     const Eigen::VectorXd gamma = LogisticObjective::to_eigen(gamma_dlib);
 
     // Compute log-likelihood at optimum: eta = U_r * gamma.
-    const Eigen::VectorXd eta = U_r * gamma;
+    const Eigen::VectorXd eta = linear_predictor(U_r, gamma);
     const SigmoidLogTermsVec t = sigmoid_log_terms(eta);
-    const double log_likelihood =
-        (y_binary.array() * t.log_p.array()
-         + (1.0 - y_binary.array()) * t.log_1m_p.array())
-            .sum();
 
-    fit_result.log_likelihood = log_likelihood;
+    fit_result.log_likelihood = log_likelihood(y_binary, t);
     fit_result.rank = rank;
     fit_result.converged = true;
 

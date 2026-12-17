@@ -667,6 +667,34 @@ TEST_CASE("LogisticRegressionLrt empty vs intercept-only models",
     REQUIRE(fit_imb_intercept.rank == 1);
 }
 
+// R: y <- c(0,0,0,1,1,1); x <- c(0,0,0,1,1,1); glm(y ~ x, family=binomial())
+// gives perfect separation: coefficients diverge, logLik -> 0 from below
+// (logLik = -1.286e-10 in R 4.4.2). The stable sigmoid/log implementation must
+// keep log-likelihood finite and close to 0.
+TEST_CASE("LogisticRegressionLrt handles a perfect predictor (separation)",
+          "[anova_svd.logistic]") {
+    Eigen::MatrixXd X(6, 2);
+    X << 1, 0,
+         1, 0,
+         1, 0,
+         1, 1,
+         1, 1,
+         1, 1;
+    Eigen::VectorXd Y(6);
+    Y << 0.0, 0.0, 0.0, 1.0, 1.0, 1.0;
+
+    IndexList full;
+    full.add(0);
+    full.add(1);
+
+    LogisticFitResult fit = LogisticRegressionLrt::fit(X, Y, full);
+    REQUIRE(std::isfinite(fit.log_likelihood));
+    REQUIRE(fit.log_likelihood <= 0.0);
+    REQUIRE(fit.log_likelihood > -1e-4); // R: logLik ≈ 0 (separation)
+    REQUIRE(fit.rank == 2);
+    REQUIRE(fit.converged);
+}
+
 TEST_CASE("LogisticRegressionLrt n_samples and svd_tolerance",
           "[anova_svd.logistic]") {
     Eigen::MatrixXd X(7, 3);
@@ -677,6 +705,27 @@ TEST_CASE("LogisticRegressionLrt n_samples and svd_tolerance",
     LogisticRegressionLrt lrt(X, Y);
     REQUIRE(lrt.n_samples() == 7);
     REQUIRE(lrt.svd_tolerance() == Approx(1e-10));
+}
+
+// R: y <- c(0,0,0,1,1,1); xz <- c(0,0,0,0,0,0); glm(y ~ xz, family=binomial()) errors
+// ("variable lengths differ") in practice if mis-specified, but the meaningful
+// null predictor case: no usable signal => rank 0 path => logLik = -n*log(2).
+TEST_CASE("LogisticRegressionLrt with an all-zero selected column behaves like empty/rank0",
+          "[anova_svd.logistic]") {
+    Eigen::VectorXd Y(6);
+    Y << 0.0, 0.0, 0.0, 1.0, 1.0, 1.0;
+
+    Eigen::MatrixXd X(6, 2);
+    X.col(0).setOnes(); // intercept column present in X
+    X.col(1).setZero(); // all-zero predictor
+
+    IndexList zero_pred;
+    zero_pred.add(1); // select only the zero column => rank 0
+
+    LogisticFitResult fit = LogisticRegressionLrt::fit(X, Y, zero_pred);
+    REQUIRE(fit.rank == 0);
+    REQUIRE(fit.log_likelihood == Approx(-6.0 * std::log(2.0)).margin(1e-6));
+    REQUIRE(fit.converged);
 }
 
 // R commands for n=42 test (the C++ predictor columns are deterministic):

@@ -610,3 +610,23 @@ TEST_CASE("sigmoid_log_terms vectorized matches scalar", "[stat_utils.sigmoid]")
         REQUIRE(v.log_1m_p(i) == Approx(s.log_1m_p).margin(1e-15));
     }
 }
+
+TEST_CASE("log_likelihood sums Bernoulli log-domain terms", "[stat_utils.log_likelihood]") {
+    Eigen::VectorXd y(4);
+    y << 1.0, 0.0, 1.0, 0.0;
+    Eigen::VectorXd eta(4);
+    eta << 0.0, 0.0, 10.0, -10.0;
+
+    const stoat::SigmoidLogTermsVec terms = stoat::sigmoid_log_terms(eta);
+    const double expected = terms.log_p(0) + terms.log_1m_p(1)
+                            + terms.log_p(2) + terms.log_1m_p(3);
+    REQUIRE(stoat::log_likelihood(y, terms) == Approx(expected).margin(1e-15));
+
+    // Empty-model path: eta = 0 for every sample gives -n * log(2).
+    Eigen::VectorXd eta_zero = Eigen::VectorXd::Zero(8);
+    const stoat::SigmoidLogTermsVec zero_terms = stoat::sigmoid_log_terms(eta_zero);
+    REQUIRE(stoat::log_likelihood(y.head(0), stoat::sigmoid_log_terms(eta.head(0)))
+            == Approx(0.0));
+    REQUIRE(stoat::log_likelihood(Eigen::VectorXd::Zero(8), zero_terms)
+            == Approx(-8.0 * std::log(2.0)).margin(1e-12));
+}

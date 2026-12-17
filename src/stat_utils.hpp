@@ -46,6 +46,9 @@ struct SigmoidLogTermsVec {
 SigmoidLogTerms sigmoid_log_terms(double x);
 SigmoidLogTermsVec sigmoid_log_terms(const Eigen::VectorXd& eta);
 
+// Bernoulli log-likelihood from precomputed stable log-domain sigmoid terms.
+double log_likelihood(const Eigen::VectorXd& y, const SigmoidLogTermsVec& terms);
+
 // ------------------------ Model metadata and comparison errors ------------------------
 
 /// Penalization method used when fitting a logistic regression model.
