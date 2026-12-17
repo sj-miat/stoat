@@ -28,6 +28,36 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 namespace stoat {
 
+// ------------------------ Sigmoid / log-domain helpers ------------------------
+
+SigmoidLogTerms sigmoid_log_terms(double x) {
+    // Numerically stable: exp() is only evaluated on non-positive values.
+    if (x >= 0.0) {
+        const double z = std::exp(-x);        // in (0, 1]
+        const double log1p_z = std::log1p(z); // log(1 + exp(-x))
+        return {1.0 / (1.0 + z), -log1p_z, -x - log1p_z};
+    }
+    const double z = std::exp(x);             // in (0, 1)
+    const double log1p_z = std::log1p(z);     // log(1 + exp(x))
+    return {z / (1.0 + z), x - log1p_z, -log1p_z};
+}
+
+SigmoidLogTermsVec sigmoid_log_terms(const Eigen::VectorXd& eta) {
+    SigmoidLogTermsVec out;
+    out.p.resize(eta.size());
+    out.log_p.resize(eta.size());
+    out.log_1m_p.resize(eta.size());
+    for (Eigen::Index i = 0; i < eta.size(); ++i) {
+        const SigmoidLogTerms t = sigmoid_log_terms(eta(i));
+        out.p(i) = t.p;
+        out.log_p(i) = t.log_p;
+        out.log_1m_p(i) = t.log_1m_p;
+    }
+    return out;
+}
+
+// ------------------------ SVD decomposition ------------------------
+
 SvdDecomposition::SvdDecomposition(const Eigen::MatrixXd& X, double svd_tolerance)
     : tolerance_(svd_tolerance),
       n_rows_(static_cast<std::size_t>(X.rows())),
@@ -99,6 +129,8 @@ double SvdDecomposition::rss(const Eigen::VectorXd& y) const {
     const Eigen::VectorXd projection = Ur * (Ur.transpose() * y);
     return (y - projection).squaredNorm();
 }
+
+// ------------------------ Index list ------------------------
 
 void IndexList::add(std::size_t index) {
     indices_.insert(index);
@@ -267,7 +299,8 @@ void IndexList::fromStr(const std::string& str) {
     indices_.swap(parsed_indices);
 }
 
-// ------------------------ F-Test (ANOVA) implementation ------------------------
+// ------------------------ Internal test implementations ------------------------
+// ------------------------ F-Test (ANOVA) ------------------------
 
 namespace detail {
 

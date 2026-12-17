@@ -28,6 +28,26 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 namespace stoat {
 
+// ------------------------ Sigmoid / log-domain helpers ------------------------
+
+struct SigmoidLogTerms {
+    double p = 0.0;        // sigmoid(x)
+    double log_p = 0.0;    // log(p), stable
+    double log_1m_p = 0.0; // log(1 - p), stable
+};
+
+struct SigmoidLogTermsVec {
+    Eigen::VectorXd p;
+    Eigen::VectorXd log_p;
+    Eigen::VectorXd log_1m_p;
+};
+
+// Stable sigmoid and log-domain terms (uses std::log1p, no exp of positive arg).
+SigmoidLogTerms sigmoid_log_terms(double x);
+SigmoidLogTermsVec sigmoid_log_terms(const Eigen::VectorXd& eta);
+
+// ------------------------ Model metadata and comparison errors ------------------------
+
 /// Penalization method used when fitting a logistic regression model.
 enum class Penalize {
     None,   // No penalization (standard MLE)
@@ -80,6 +100,8 @@ struct PenalizeMismatch : public ModelComparisonError {
                                (msg.empty() ? "" : ": " + msg)) {}
 };
 
+// ------------------------ SVD decomposition ------------------------
+
 /// SVD-based decomposition of a design matrix.
 ///
 /// Computes a thin Jacobi SVD once and exposes the numerical rank and
@@ -114,6 +136,8 @@ private:
     std::size_t n_rows_ = 0;
     std::size_t n_cols_ = 0;
 };
+
+// ------------------------ Index list ------------------------
 
 /// IndexList manages a set of std::size_t indices without duplicates.
 /// Indices are stored internally in an ordered set (std::set), so iteration

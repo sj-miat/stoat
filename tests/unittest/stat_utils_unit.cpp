@@ -532,3 +532,65 @@ TEST_CASE("SvdDecomposition ignores redundant columns when computing RSS",
     REQUIRE(svd.rank() == 2);
     REQUIRE(svd.rss(Y) == Approx(1.384).margin(1e-9));
 }
+
+TEST_CASE("sigmoid_log_terms matches p/log(p)/log(1-p) robustly", "[stat_utils.sigmoid]") {
+    // R reference (plogis / log): x <- c(-2,0,2); p<-plogis(x); log(p); log(1-p)
+    const stoat::SigmoidLogTerms t0 = stoat::sigmoid_log_terms(0.0);
+    REQUIRE(t0.p == Approx(0.5));
+    REQUIRE(t0.log_p == Approx(std::log(0.5)));
+    REQUIRE(t0.log_1m_p == Approx(std::log(0.5)));
+
+    const stoat::SigmoidLogTerms tp = stoat::sigmoid_log_terms(2.0);
+    REQUIRE(tp.p == Approx(0.8807970779778823).margin(1e-15));
+    REQUIRE(tp.log_p == Approx(std::log(tp.p)).margin(1e-15));
+    REQUIRE(tp.log_1m_p == Approx(std::log(1.0 - tp.p)).margin(1e-15));
+
+    const stoat::SigmoidLogTerms tn = stoat::sigmoid_log_terms(-2.0);
+    REQUIRE(tn.p == Approx(0.11920292202211755).margin(1e-15));
+    REQUIRE(tn.log_p == Approx(std::log(tn.p)).margin(1e-15));
+    REQUIRE(tn.log_1m_p == Approx(std::log(1.0 - tn.p)).margin(1e-15));
+
+    // Large magnitude |x| > 50: stable (no NaN/Inf), logs consistent.
+    for (const double x : {50.0, -50.0, 60.0, -60.0}) {
+        const stoat::SigmoidLogTerms t = stoat::sigmoid_log_terms(x);
+        REQUIRE(std::isfinite(t.p));
+        REQUIRE(std::isfinite(t.log_p));
+        REQUIRE(std::isfinite(t.log_1m_p));
+        // Consistency: exp(log_p) recovers p (within double precision).
+        REQUIRE(std::exp(t.log_p) == Approx(t.p).margin(1e-15));
+        REQUIRE(std::exp(t.log_1m_p) == Approx(1.0 - t.p).margin(1e-15));
+    }
+    // At |x|>=50, one side saturates to 0 in log-domain as expected.
+    REQUIRE(stoat::sigmoid_log_terms(60.0).log_1m_p == Approx(-60.0).margin(1e-12));
+    REQUIRE(stoat::sigmoid_log_terms(-60.0).log_p == Approx(-60.0).margin(1e-12));
+
+    // Very large magnitude |x| > 700: would overflow naive exp(x); here stable.
+    const stoat::SigmoidLogTerms big_pos = stoat::sigmoid_log_terms(1000.0);
+    REQUIRE(big_pos.p == 1.0);
+    REQUIRE(big_pos.log_p == 0.0);           // log(1) reaches 0
+    REQUIRE(big_pos.log_1m_p == -1000.0);    // log(1-p) -> -x
+    REQUIRE(std::isfinite(big_pos.log_p));
+    REQUIRE(std::isfinite(big_pos.log_1m_p));
+
+    const stoat::SigmoidLogTerms big_neg = stoat::sigmoid_log_terms(-1000.0);
+    REQUIRE(big_neg.p == 0.0);
+    REQUIRE(big_neg.log_p == -1000.0);        // log(p) -> x
+    REQUIRE(big_neg.log_1m_p == 0.0);         // log(1) reaches 0
+    REQUIRE(std::isfinite(big_neg.log_p));
+    REQUIRE(std::isfinite(big_neg.log_1m_p));
+}
+
+TEST_CASE("sigmoid_log_terms vectorized matches scalar", "[stat_utils.sigmoid]") {
+    Eigen::VectorXd eta(7);
+    eta << -1000.0, -60.0, -2.0, 0.0, 2.0, 60.0, 1000.0;
+    const stoat::SigmoidLogTermsVec v = stoat::sigmoid_log_terms(eta);
+    REQUIRE(v.p.size() == eta.size());
+    REQUIRE(v.log_p.size() == eta.size());
+    REQUIRE(v.log_1m_p.size() == eta.size());
+    for (Eigen::Index i = 0; i < eta.size(); ++i) {
+        const stoat::SigmoidLogTerms s = stoat::sigmoid_log_terms(eta(i));
+        REQUIRE(v.p(i) == Approx(s.p).margin(1e-15));
+        REQUIRE(v.log_p(i) == Approx(s.log_p).margin(1e-15));
+        REQUIRE(v.log_1m_p(i) == Approx(s.log_1m_p).margin(1e-15));
+    }
+}
