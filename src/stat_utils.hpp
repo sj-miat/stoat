@@ -103,6 +103,10 @@ struct PenalizeMismatch : public ModelComparisonError {
                                (msg.empty() ? "" : ": " + msg)) {}
 };
 
+namespace detail {
+inline constexpr double kDefaultSvdTolerance = 1e-10;
+} // namespace detail
+
 // ------------------------ SVD decomposition ------------------------
 
 /// SVD-based decomposition of a design matrix.
@@ -113,7 +117,8 @@ struct PenalizeMismatch : public ModelComparisonError {
 /// Robust to empty, null, or (almost) rank-deficient matrices.
 class SvdDecomposition {
 public:
-    explicit SvdDecomposition(const Eigen::MatrixXd& X, double svd_tolerance = 1e-10);
+    explicit SvdDecomposition(const Eigen::MatrixXd& X,
+                              double svd_tolerance = detail::kDefaultSvdTolerance);
 
     std::size_t rank() const noexcept;
     double tolerance() const noexcept;
@@ -135,7 +140,7 @@ private:
     Eigen::MatrixXd V_;
     Eigen::VectorXd singular_values_;
     std::size_t rank_ = 0;
-    double tolerance_ = 1e-10;
+    double tolerance_ = detail::kDefaultSvdTolerance;
     std::size_t n_rows_ = 0;
     std::size_t n_cols_ = 0;
 };

@@ -73,7 +73,7 @@ public:
     /// Build the ANOVA solver.
     /// svd_tolerance: relative threshold for singular values (default 1e-10).
     AnovaSvd(const Eigen::MatrixXd& X, const Eigen::VectorXd& Y,
-             double svd_tolerance = 1e-10);
+             double svd_tolerance = detail::kDefaultSvdTolerance);
     ~AnovaSvd() = default;
 
     // Run one reduced model against several full models.
@@ -90,7 +90,7 @@ public:
     static SvdFitResult compute_rss(const Eigen::MatrixXd& X,
                                     const Eigen::VectorXd& Y,
                                     const IndexList& indices,
-                                    double svd_tolerance = 1e-10);
+                                    double svd_tolerance = detail::kDefaultSvdTolerance);
 
     // Number of observations (rows of X).
     std::size_t n_samples() const noexcept;
@@ -173,7 +173,7 @@ struct LrtResult {
 class LogisticRegressionLrt {
 public:
     /// Convergence threshold for the Dlib optimizer (objective delta stop).
-    static constexpr double kConvergenceThreshold = 1e-7;
+    static constexpr double kConvergenceThreshold = 1e-8;
 
     /// Build the logistic regression solver.
     /// svd_tolerance: relative threshold for singular values (default 1e-10).

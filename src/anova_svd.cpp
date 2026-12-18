@@ -25,6 +25,7 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 #include <cmath>
 #include <dlib/matrix.h>
 #include <dlib/optimization.h>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 
@@ -410,7 +411,7 @@ LogisticFitResult LogisticRegressionLrt::fit(const Eigen::MatrixXd& X,
             nll_fn,
             nll_grad,
             gamma_dlib,
-            -1e100);
+            std::numeric_limits<double>::lowest());
         fit_result.iterations = stop.iterations();
     }
 
