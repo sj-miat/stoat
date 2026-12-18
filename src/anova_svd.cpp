@@ -22,9 +22,10 @@ along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 #include <algorithm>
 #include <boost/math/distributions/chi_squared.hpp>
+#include <cmath>
 #include <dlib/matrix.h>
 #include <dlib/optimization.h>
-
+#include <memory>
 #include <stdexcept>
 
 namespace stoat {
@@ -168,21 +169,43 @@ Eigen::VectorXd linear_predictor(const Eigen::MatrixXd& basis,
 ///
 /// Gradient (closed form):
 ///   d(-l) / d gamma_j = -sum_i (y_i - p_i) * U_r_ij = sum_i (p_i - y_i) * U_r_ij
+///
+/// With Firth penalization (Penalize::Firth), the objective and gradient are
+/// augmented by the Firth correction:
+///   objective_F = objective - 0.5 * log(|I(gamma)|)
+///   grad_F = grad - 0.5 * U_r^T * (h .* (1 - 2*p) .* w)
+/// where I(gamma) = U_r^T * W * U_r is the Fisher information matrix,
+/// W = diag(w_i), w_i = p_i * (1 - p_i), and h_i are the diagonal entries
+/// of the hat matrix H = U_r * I(gamma)^{-1} * U_r^T.
 class LogisticObjective {
 public:
     LogisticObjective(const Eigen::MatrixXd& U_basis,
-                      const Eigen::VectorXd& y)
-        : U_basis_(U_basis), y_(y) {}
+                      const Eigen::VectorXd& y,
+                      Penalize penalize = Penalize::None)
+        : U_basis_(U_basis), y_(y), penalize_(penalize) {}
 
-    /// Negative log-likelihood value at gamma.
+    /// Negative log-likelihood value at gamma (plus Firth penalty if enabled).
     double operator()(const dlib::matrix<double, 0, 1>& gamma) const {
         const Eigen::VectorXd eta = linear_predictor(U_basis_, to_eigen(gamma));
         // Numerically stable sigmoid/log-domain terms (log1p-based, no clamp).
         const SigmoidLogTermsVec t = sigmoid_log_terms(eta);
-        return -log_likelihood(y_, t);
+        double nll = -log_likelihood(y_, t);
+
+        if (penalize_ == Penalize::Firth) {
+            // Firth penalty: subtract 0.5 * log(|I|) from the log-likelihood,
+            // i.e. add 0.5 * log(|I|) to the negative log-likelihood.
+            const Eigen::VectorXd w = (t.p.array() * (1.0 - t.p.array())).matrix();
+            const Eigen::MatrixXd I = U_basis_.transpose() *
+                                      w.asDiagonal() * U_basis_;
+            const double log_det_I = I.ldlt().vectorD().array().log().sum();
+            nll -= 0.5 * log_det_I;
+        }
+
+        return nll;
     }
 
-    /// Gradient of the negative log-likelihood at gamma.
+    /// Gradient of the negative log-likelihood at gamma (plus Firth penalty
+    /// if enabled).
     dlib::matrix<double, 0, 1> gradient(
         const dlib::matrix<double, 0, 1>& gamma) const {
         if (U_basis_.cols() == 0) {
@@ -192,7 +215,25 @@ public:
         // Use p from stable sigmoid/log-domain terms (shared computation basis).
         const SigmoidLogTermsVec t = sigmoid_log_terms(eta);
         const Eigen::VectorXd residuals = t.p - y_;
-        const Eigen::VectorXd grad_eigen = U_basis_.transpose() * residuals;
+        Eigen::VectorXd grad_eigen = U_basis_.transpose() * residuals;
+
+        if (penalize_ == Penalize::Firth) {
+            // Firth gradient adjustment:
+            //   -0.5 * U_r^T * (h .* (1 - 2*p) .* w)
+            // where h_i = diagonal of H = U_r * I^{-1} * U_r^T,
+            // w_i = p_i * (1 - p_i).
+            const Eigen::VectorXd w = (t.p.array() * (1.0 - t.p.array())).matrix();
+            const Eigen::MatrixXd I = U_basis_.transpose() *
+                                      w.asDiagonal() * U_basis_;
+            const Eigen::MatrixXd I_inv =
+                I.ldlt().solve(Eigen::MatrixXd::Identity(I.rows(), I.cols()));
+            const Eigen::MatrixXd H = U_basis_ * I_inv * U_basis_.transpose();
+            const Eigen::VectorXd h = H.diagonal();
+            const Eigen::VectorXd adjustment =
+                0.5 * h.array() * (1.0 - 2.0 * t.p.array()).matrix().array() * w.array();
+            grad_eigen -= U_basis_.transpose() * adjustment;
+        }
+
         return to_dlib(grad_eigen);
     }
 
@@ -215,14 +256,17 @@ public:
 private:
     const Eigen::MatrixXd& U_basis_;
     const Eigen::VectorXd& y_;
+    const Penalize penalize_;
 };
 
 } // namespace
 
 LogisticRegressionLrt::LogisticRegressionLrt(
     const Eigen::MatrixXd& X, const Eigen::VectorXd& Y,
-    double svd_tolerance)
-    : X_(X), n_(X.rows()), svd_tolerance_(svd_tolerance) {
+    double svd_tolerance, Penalize penalize,
+    double convergence_threshold)
+    : X_(X), n_(X.rows()), svd_tolerance_(svd_tolerance),
+      penalize_(penalize), convergence_threshold_(convergence_threshold) {
     if (X.rows() != static_cast<Eigen::Index>(Y.size())) {
         throw std::invalid_argument(
             "LogisticRegressionLrt: X and Y must have the same number of rows");
@@ -266,10 +310,40 @@ LogisticRegressionLrt::LogisticRegressionLrt(
     }
 }
 
+// Wraps dlib's objective_delta_stop_strategy to count optimizer
+// iterations. find_min calls should_continue_search once per iteration,
+// so this counter yields the exact number of BFGS iterations performed.
+//
+// Note: dlib::find_min passes the stop strategy by value, so a plain member
+// counter would be incremented on the copy inside find_min and lost on return.
+// We use a shared_ptr to a counter so both the original and the copy see the
+// same increment.
+class IterationCountingStopStrategy {
+public:
+    explicit IterationCountingStopStrategy(double delta)
+        : inner_(delta), counter_(std::make_shared<int>(0)) {}
+
+    bool should_continue_search(
+        const dlib::matrix<double, 0, 1>& x,
+        double f,
+        const dlib::matrix<double, 0, 1>& g) {
+        ++(*counter_);
+        return inner_.should_continue_search(x, f, g);
+    }
+
+    int iterations() const noexcept { return *counter_; }
+
+private:
+    dlib::objective_delta_stop_strategy inner_;
+    std::shared_ptr<int> counter_;
+};
+
 LogisticFitResult LogisticRegressionLrt::fit(const Eigen::MatrixXd& X,
                                            const Eigen::VectorXd& Y,
                                            const IndexList& indices,
-                                           double svd_tolerance) {
+                                           double svd_tolerance,
+                                           Penalize penalize,
+                                           double convergence_threshold) {
     const std::vector<std::size_t> cols = indices.get_all();
 
     LogisticFitResult fit_result;
@@ -277,7 +351,7 @@ LogisticFitResult LogisticRegressionLrt::fit(const Eigen::MatrixXd& X,
     fit_result.rank = 0;
     fit_result.iterations = 0;
     fit_result.converged = false;
-    fit_result.penalize = Penalize::None;
+    fit_result.penalize = penalize;
     fit_result.data_info = DataInfo{};
     fit_result.nb_sample = Y.size();
 
@@ -313,7 +387,7 @@ LogisticFitResult LogisticRegressionLrt::fit(const Eigen::MatrixXd& X,
 
     // Optimize negative log-likelihood with Dlib in the SVD basis.
     // We optimize over gamma (size = rank) where eta = U_r * gamma.
-    LogisticObjective objective(U_r, y_binary);
+    LogisticObjective objective(U_r, y_binary, penalize);
     dlib::matrix<double, 0, 1> gamma_dlib(rank);
     gamma_dlib = 0.0;
 
@@ -329,13 +403,15 @@ LogisticFitResult LogisticRegressionLrt::fit(const Eigen::MatrixXd& X,
     // avoids a BLAS error from dlib on a zero-length parameter vector;
     // gamma_dlib stays at its zero initialization.
     if (rank > 0) {
+        IterationCountingStopStrategy stop(convergence_threshold);
         dlib::find_min(
             dlib::bfgs_search_strategy(),
-            dlib::objective_delta_stop_strategy(1e-7),
+            stop,
             nll_fn,
             nll_grad,
             gamma_dlib,
             -1e100);
+        fit_result.iterations = stop.iterations();
     }
 
     const Eigen::VectorXd gamma = LogisticObjective::to_eigen(gamma_dlib);
@@ -352,7 +428,8 @@ LogisticFitResult LogisticRegressionLrt::fit(const Eigen::MatrixXd& X,
 }
 
 LogisticFitResult LogisticRegressionLrt::fit(const IndexList& indices) const {
-    return fit(X_, Y_binary_, indices, svd_tolerance_);
+    return fit(X_, Y_binary_, indices, svd_tolerance_, penalize_,
+               convergence_threshold_);
 }
 
 std::vector<LrtResult> LogisticRegressionLrt::run(
@@ -425,6 +502,14 @@ std::size_t LogisticRegressionLrt::n_samples() const noexcept {
 
 double LogisticRegressionLrt::svd_tolerance() const noexcept {
     return svd_tolerance_;
+}
+
+Penalize LogisticRegressionLrt::penalize() const noexcept {
+    return penalize_;
+}
+
+double LogisticRegressionLrt::convergence_threshold() const noexcept {
+    return convergence_threshold_;
 }
 
 } // namespace stoat

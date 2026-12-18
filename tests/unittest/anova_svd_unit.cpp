@@ -351,8 +351,6 @@ TEST_CASE("LogisticRegressionLrt matches R glm + anova(Chisq)",
     Eigen::VectorXd Y(6);
     Y << 0.0, 0.0, 1.0, 0.0, 1.0, 1.0;
 
-    LogisticRegressionLrt lrt(X, Y);
-
     IndexList reduced;
     reduced.add(0); // intercept only
 
@@ -361,21 +359,52 @@ TEST_CASE("LogisticRegressionLrt matches R glm + anova(Chisq)",
     full.add(1); // intercept + x
 
     std::vector<IndexList> full_models{full};
-    std::vector<LrtResult> results = lrt.run(reduced, full_models);
 
-    REQUIRE(results.size() == 1);
+    SECTION("unpenalized (glm)") {
+        LogisticRegressionLrt lrt(X, Y);
 
-    const LrtResult& res = results.front();
-    // Deviance = -2 * (logLik_reduced - logLik_full) ≈ 0.679596
-    REQUIRE(res.deviance == Approx(0.6795961472).margin(1e-5));
-    // df_num = rank(full) - rank(reduced) = 2 - 1 = 1
-    REQUIRE(res.df_num == 1);
-    // df_den = n_samples - rank(full) = 6 - 2 = 4
-    REQUIRE(res.df_den == 4);
-    // p-value = P(chi2_1 >= 0.6795961472) ≈ 0.4097258241
-    REQUIRE(res.p_value == Approx(0.4097258241).margin(1e-6));
-    REQUIRE(res.p_value >= 0.0);
-    REQUIRE(res.p_value <= 1.0);
+        std::vector<LrtResult> results = lrt.run(reduced, full_models);
+
+        REQUIRE(results.size() == 1);
+
+        const LrtResult& res = results.front();
+        // Deviance = -2 * (logLik_reduced - logLik_full) ≈ 0.679596
+        REQUIRE(res.deviance == Approx(0.6795961472).margin(1e-5));
+        // df_num = rank(full) - rank(reduced) = 2 - 1 = 1
+        REQUIRE(res.df_num == 1);
+        // df_den = n_samples - rank(full) = 6 - 2 = 4
+        REQUIRE(res.df_den == 4);
+        // p-value = P(chi2_1 >= 0.6795961472) ≈ 0.4097258241
+        REQUIRE(res.p_value == Approx(0.4097258241).margin(1e-6));
+        REQUIRE(res.p_value >= 0.0);
+        REQUIRE(res.p_value <= 1.0);
+    }
+
+    // R (logistf, Firth penalized fit; LRT on unpenalized logLik at Firth optimum):
+    //   library(logistf)
+    //   df <- data.frame(y=c(0,0,1,0,1,1), x=c(0,0,0,1,1,1))
+    //   m0 <- logistf(y~1, data=df); m1 <- logistf(y~x, data=df)
+    //   ll <- function(m, y, X){ b<-coef(m); eta<-as.vector(X%*%b); p<-plogis(eta);
+    //     sum(y*log(p)+(1-y)*log(1-p)) }
+    //   ll0 <- ll(m0, df$y, model.matrix(~1,df))  # -4.158883083
+    //   ll1 <- ll(m1, df$y, model.matrix(~x,df))  # -3.841673023
+    //   2*(ll1-ll0)  # 0.6344201207
+    //   pchisq(2*(ll1-ll0), 1, lower.tail=FALSE) # 0.4257386049
+    SECTION("Firth penalized (logistf)") {
+        LogisticRegressionLrt lrt(X, Y, 1e-10, Penalize::Firth);
+
+        std::vector<LrtResult> results = lrt.run(reduced, full_models);
+
+        REQUIRE(results.size() == 1);
+
+        const LrtResult& res = results.front();
+        REQUIRE(res.deviance == Approx(0.6344201207).margin(1e-4));
+        REQUIRE(res.df_num == 1);
+        REQUIRE(res.df_den == 4);
+        REQUIRE(res.p_value == Approx(0.4257386049).margin(1e-4));
+        REQUIRE(res.p_value >= 0.0);
+        REQUIRE(res.p_value <= 1.0);
+    }
 }
 
 // R commands used to generate the expected values below:
@@ -419,30 +448,67 @@ TEST_CASE("LogisticRegressionLrt returns one LrtResult per full model",
     full3.add(2);
 
     std::vector<IndexList> full_models{full1, full2, full3};
-    std::vector<LrtResult> results = lrt.run(reduced, full_models);
 
-    REQUIRE(results.size() == 3);
+    SECTION("unpenalized (glm)") {
+        std::vector<LrtResult> results = lrt.run(reduced, full_models);
 
-    // R: anova(mod_reduit, mod_full1, test = "Chisq")
-    //   Deviance = 2.09299, df = 1, p = 0.147976
-    REQUIRE(results[0].deviance == Approx(2.09299).margin(1e-4));
-    REQUIRE(results[0].p_value == Approx(0.147976).margin(1e-4));
-    REQUIRE(results[0].df_num == 1);
-    REQUIRE(results[0].df_den == 6);
+        REQUIRE(results.size() == 3);
 
-    // R: anova(mod_reduit, mod_full2, test = "Chisq")
-    //   Deviance = 2.09299, df = 1, p = 0.147976
-    REQUIRE(results[1].deviance == Approx(2.09299).margin(1e-4));
-    REQUIRE(results[1].p_value == Approx(0.147976).margin(1e-4));
-    REQUIRE(results[1].df_num == 1);
-    REQUIRE(results[1].df_den == 6);
+        // R: anova(mod_reduit, mod_full1, test = "Chisq")
+        //   Deviance = 2.09299, df = 1, p = 0.147976
+        REQUIRE(results[0].deviance == Approx(2.09299).margin(1e-4));
+        REQUIRE(results[0].p_value == Approx(0.147976).margin(1e-4));
+        REQUIRE(results[0].df_num == 1);
+        REQUIRE(results[0].df_den == 6);
 
-    // R: anova(mod_reduit, mod_full3, test = "Chisq")
-    //   Deviance = 5.54518, df = 2, p = 0.0625
-    REQUIRE(results[2].deviance == Approx(5.54518).margin(1e-4));
-    REQUIRE(results[2].p_value == Approx(0.0625).margin(1e-4));
-    REQUIRE(results[2].df_num == 2);
-    REQUIRE(results[2].df_den == 5);
+        // R: anova(mod_reduit, mod_full2, test = "Chisq")
+        //   Deviance = 2.09299, df = 1, p = 0.147976
+        REQUIRE(results[1].deviance == Approx(2.09299).margin(1e-4));
+        REQUIRE(results[1].p_value == Approx(0.147976).margin(1e-4));
+        REQUIRE(results[1].df_num == 1);
+        REQUIRE(results[1].df_den == 6);
+
+        // R: anova(mod_reduit, mod_full3, test = "Chisq")
+        //   Deviance = 5.54518, df = 2, p = 0.0625
+        REQUIRE(results[2].deviance == Approx(5.54518).margin(1e-4));
+        REQUIRE(results[2].p_value == Approx(0.0625).margin(1e-4));
+        REQUIRE(results[2].df_num == 2);
+        REQUIRE(results[2].df_den == 5);
+    }
+
+    // R (logistf, Firth penalized fit; LRT on unpenalized logLik at Firth optimum):
+    //   library(logistf)
+    //   d <- data.frame(y=c(0,0,0,1,0,1,1,1), x1=c(0,0,0,0,1,1,1,1), x2=c(0,1,0,1,0,1,0,1))
+    //   m0<-logistf(y~1,data=d); m1<-logistf(y~x1,data=d); m2<-logistf(y~x2,data=d); m3<-logistf(y~x1+x2,data=d)
+    //   ll <- function(m,y,X){b<-coef(m); eta<-as.vector(X%*%b); p<-plogis(eta); sum(y*log(p)+(1-y)*log(1-p))}
+    //   ll0<-ll(m0,d$y,model.matrix(~1,d))  # -5.545177444
+    //   ll1<-ll(m1,d$y,model.matrix(~x1,d)) # -4.547995272
+    //   ll2<-ll(m2,d$y,model.matrix(~x2,d)) # -4.547995272
+    //   ll3<-ll(m3,d$y,model.matrix(~x1+x2,d)) # -3.296272187
+    //   d1=2*(ll1-ll0)=1.994364344, p1=0.1578852959
+    //   d2=2*(ll2-ll0)=1.994364344, p2=0.1578852959
+    //   d3=2*(ll3-ll0)=4.497810516, p3=0.1055146727
+    SECTION("Firth penalized (logistf)") {
+        LogisticRegressionLrt lrt_firth(X, Y, 1e-10, Penalize::Firth);
+        std::vector<LrtResult> results = lrt_firth.run(reduced, full_models);
+
+        REQUIRE(results.size() == 3);
+
+        REQUIRE(results[0].deviance == Approx(1.994364344).margin(1e-4));
+        REQUIRE(results[0].p_value == Approx(0.1578852959).margin(1e-4));
+        REQUIRE(results[0].df_num == 1);
+        REQUIRE(results[0].df_den == 6);
+
+        REQUIRE(results[1].deviance == Approx(1.994364344).margin(1e-4));
+        REQUIRE(results[1].p_value == Approx(0.1578852959).margin(1e-4));
+        REQUIRE(results[1].df_num == 1);
+        REQUIRE(results[1].df_den == 6);
+
+        REQUIRE(results[2].deviance == Approx(4.497810516).margin(1e-4));
+        REQUIRE(results[2].p_value == Approx(0.1055146727).margin(1e-4));
+        REQUIRE(results[2].df_num == 2);
+        REQUIRE(results[2].df_den == 5);
+    }
 }
 
 TEST_CASE("LogisticRegressionLrt requires nested models",
@@ -514,8 +580,6 @@ TEST_CASE("LogisticRegressionLrt recodes Y to 0/1",
     Eigen::VectorXd Y(4);
     Y << 5.0, 5.0, 9.0, 9.0;
 
-    LogisticRegressionLrt lrt(X, Y);
-
     IndexList reduced;
     reduced.add(0);
 
@@ -524,16 +588,42 @@ TEST_CASE("LogisticRegressionLrt recodes Y to 0/1",
     full.add(1);
 
     std::vector<IndexList> full_models{full};
-    std::vector<LrtResult> results = lrt.run(reduced, full_models);
 
-    REQUIRE(results.size() == 1);
-    const LrtResult& res = results.front();
-    // R: anova(mod_reduit, mod_complet, test = "Chisq")
-    //   Deviance = 5.54518, df = 1, p = 0.0185317
-    REQUIRE(res.deviance == Approx(5.54518).margin(1e-4));
-    REQUIRE(res.p_value == Approx(0.0185317).margin(1e-4));
-    REQUIRE(res.df_num == 1);
-    REQUIRE(res.df_den == 2);
+    SECTION("unpenalized (glm)") {
+        LogisticRegressionLrt lrt(X, Y);
+
+        std::vector<LrtResult> results = lrt.run(reduced, full_models);
+
+        REQUIRE(results.size() == 1);
+        const LrtResult& res = results.front();
+        // R: anova(mod_reduit, mod_complet, test = "Chisq")
+        //   Deviance = 5.54518, df = 1, p = 0.0185317
+        REQUIRE(res.deviance == Approx(5.54518).margin(1e-4));
+        REQUIRE(res.p_value == Approx(0.0185317).margin(1e-4));
+        REQUIRE(res.df_num == 1);
+        REQUIRE(res.df_den == 2);
+    }
+
+    // R (logistf, Firth penalized fit; LRT on unpenalized logLik at Firth optimum):
+    //   library(logistf)
+    //   df <- data.frame(y=c(0,0,1,1), x=c(1,2,3,4))  # same 0/1 coding as recoded Y
+    //   m0<-logistf(y~1,data=df); m1<-logistf(y~x,data=df)
+    //   ll <- function(m,y,X){b<-coef(m); eta<-as.vector(X%*%b); p<-plogis(eta); sum(y*log(p)+(1-y)*log(1-p))}
+    //   ll0<-ll(m0,c(0,0,1,1),model.matrix(~1,df)) # -2.772588722
+    //   ll1<-ll(m1,c(0,0,1,1),model.matrix(~x,df)) # -1.099085489
+    //   2*(ll1-ll0)=3.347006467, pchisq(...,1,lower.tail=FALSE)=0.06732734836
+    SECTION("Firth penalized (logistf)") {
+        LogisticRegressionLrt lrt(X, Y, 1e-10, Penalize::Firth);
+
+        std::vector<LrtResult> results = lrt.run(reduced, full_models);
+
+        REQUIRE(results.size() == 1);
+        const LrtResult& res = results.front();
+        REQUIRE(res.deviance == Approx(3.347006467).margin(1e-4));
+        REQUIRE(res.p_value == Approx(0.06732734836).margin(1e-4));
+        REQUIRE(res.df_num == 1);
+        REQUIRE(res.df_den == 2);
+    }
 }
 
 TEST_CASE("LogisticRegressionLrt handles rank-deficient design",
@@ -549,8 +639,6 @@ TEST_CASE("LogisticRegressionLrt handles rank-deficient design",
     Eigen::VectorXd Y(6);
     Y << 0.0, 0.0, 0.0, 1.0, 1.0, 1.0;
 
-    LogisticRegressionLrt lrt(X, Y);
-
     IndexList reduced;
     reduced.add(0); // rank = 1
 
@@ -560,17 +648,44 @@ TEST_CASE("LogisticRegressionLrt handles rank-deficient design",
     full.add(2); // rank = 2 (col 2 collinear)
 
     std::vector<IndexList> full_models{full};
-    std::vector<LrtResult> results = lrt.run(reduced, full_models);
 
-    REQUIRE(results.size() == 1);
-    const LrtResult& res = results.front();
-    // R: anova(mod_reduit, mod_complet, test = "Chisq")
-    //   Deviance = 8.31777, df = 1, p = 0.00392592
-    REQUIRE(res.deviance == Approx(8.31777).margin(1e-4));
-    REQUIRE(res.p_value == Approx(0.00392592).margin(1e-4));
-    // df_num = rank(full) - rank(reduced) = 2 - 1 = 1 (not 3 - 1 = 2)
-    REQUIRE(res.df_num == 1);
-    REQUIRE(res.df_den == 4);
+    SECTION("unpenalized (glm)") {
+        LogisticRegressionLrt lrt(X, Y);
+
+        std::vector<LrtResult> results = lrt.run(reduced, full_models);
+
+        REQUIRE(results.size() == 1);
+        const LrtResult& res = results.front();
+        // R: anova(mod_reduit, mod_complet, test = "Chisq")
+        //   Deviance = 8.31777, df = 1, p = 0.00392592
+        REQUIRE(res.deviance == Approx(8.31777).margin(1e-4));
+        REQUIRE(res.p_value == Approx(0.00392592).margin(1e-4));
+        // df_num = rank(full) - rank(reduced) = 2 - 1 = 1 (not 3 - 1 = 2)
+        REQUIRE(res.df_num == 1);
+        REQUIRE(res.df_den == 4);
+    }
+
+    // R (logistf, Firth penalized fit; LRT on unpenalized logLik at Firth optimum):
+    //   library(logistf)
+    //   df <- data.frame(y=c(0,0,0,1,1,1), x1=c(1,2,3,4,5,6))
+    //   # (x2=x1+1 is collinear; rank-deficient full is equivalent to x1-only full)
+    //   m0<-logistf(y~1,data=df); m1<-logistf(y~x1,data=df)
+    //   ll <- function(m,y,X){b<-coef(m); eta<-as.vector(X%*%b); p<-plogis(eta); sum(y*log(p)+(1-y)*log(1-p))}
+    //   ll0<-ll(m0,df$y,model.matrix(~1,df))  # -4.158883083
+    //   ll1<-ll(m1,df$y,model.matrix(~x1,df)) # -1.35362013
+    //   2*(ll1-ll0)=5.610525908, pchisq(...,1,lower.tail=FALSE)=0.01785290411
+    SECTION("Firth penalized (logistf)") {
+        LogisticRegressionLrt lrt(X, Y, 1e-10, Penalize::Firth);
+
+        std::vector<LrtResult> results = lrt.run(reduced, full_models);
+
+        REQUIRE(results.size() == 1);
+        const LrtResult& res = results.front();
+        REQUIRE(res.deviance == Approx(5.610525908).margin(1e-4));
+        REQUIRE(res.p_value == Approx(0.01785290411).margin(1e-4));
+        REQUIRE(res.df_num == 1);
+        REQUIRE(res.df_den == 4);
+    }
 }
 
 TEST_CASE("LogisticRegressionLrt fit returns valid log-likelihood",
@@ -589,13 +704,33 @@ TEST_CASE("LogisticRegressionLrt fit returns valid log-likelihood",
     full.add(0);
     full.add(1);
 
-    LogisticFitResult fit = LogisticRegressionLrt::fit(X, Y, full);
+    SECTION("unpenalized (glm)") {
+        LogisticFitResult fit = LogisticRegressionLrt::fit(X, Y, full);
 
-    // R: glm(y ~ x, family = binomial()) with x = c(0,0,0,1,1,1) and
-    // y = c(0,0,1,0,1,1) gives logLik = -3.8190850098.
-    REQUIRE(fit.log_likelihood == Approx(-3.8190850098).margin(1e-5));
-    REQUIRE(fit.rank == 2);
-    REQUIRE(fit.converged);
+        // R: glm(y ~ x, family = binomial()) with x = c(0,0,0,1,1,1) and
+        // y = c(0,0,1,0,1,1) gives logLik = -3.8190850098.
+        REQUIRE(fit.log_likelihood == Approx(-3.8190850098).margin(1e-5));
+        REQUIRE(fit.rank == 2);
+        REQUIRE(fit.converged);
+        REQUIRE(fit.penalize == Penalize::None);
+    }
+
+    // R (logistf, Firth penalized fit; reported logLik is penalized, but
+    // LogisticFitResult stores the unpenalized log-likelihood at the optimum):
+    //   library(logistf)
+    //   df <- data.frame(y=c(0,0,1,0,1,1), x=c(0,0,0,1,1,1))
+    //   m <- logistf(y~x, data=df)
+    //   b<-coef(m); X<-model.matrix(~x,df); eta<-as.vector(X%*%b); p<-plogis(eta)
+    //   sum(df$y*log(p)+(1-df$y)*log(1-p))  # -3.841673023 (unpenalized at Firth optimum)
+    SECTION("Firth penalized (logistf)") {
+        LogisticFitResult fit = LogisticRegressionLrt::fit(
+            X, Y, full, 1e-10, Penalize::Firth);
+
+        REQUIRE(fit.log_likelihood == Approx(-3.841673023).margin(1e-5));
+        REQUIRE(fit.rank == 2);
+        REQUIRE(fit.converged);
+        REQUIRE(fit.penalize == Penalize::Firth);
+    }
 }
 
 TEST_CASE("LogisticRegressionLrt fit intercept-only",
@@ -609,13 +744,30 @@ TEST_CASE("LogisticRegressionLrt fit intercept-only",
     IndexList intercept_only;
     intercept_only.add(0);
 
-    LogisticFitResult fit = LogisticRegressionLrt::fit(X, Y, intercept_only);
+    SECTION("unpenalized (glm)") {
+        LogisticFitResult fit = LogisticRegressionLrt::fit(X, Y, intercept_only);
 
-    // R: y <- c(0,0,1,0,1,1); as.numeric(logLik(glm(y ~ 1, family=binomial())))
-    //     gives -4.1588830834 (mean(y)=0.5 => intercept => p_hat=0.5)
-    REQUIRE(fit.log_likelihood == Approx(-4.1588830834).margin(1e-6));
-    REQUIRE(fit.rank == 1);
-    REQUIRE(fit.converged);
+        // R: y <- c(0,0,1,0,1,1); as.numeric(logLik(glm(y ~ 1, family=binomial())))
+        //     gives -4.1588830834 (mean(y)=0.5 => intercept => p_hat=0.5)
+        REQUIRE(fit.log_likelihood == Approx(-4.1588830834).margin(1e-6));
+        REQUIRE(fit.rank == 1);
+        REQUIRE(fit.converged);
+        REQUIRE(fit.penalize == Penalize::None);
+    }
+
+    // R (logistf, Firth penalized fit; unpenalized logLik at Firth optimum):
+    //   library(logistf); y<-c(0,0,1,0,1,1); m<-logistf(y~1)
+    //   b<-coef(m); eta<-rep(b,length(y)); p<-plogis(eta)
+    //   sum(y*log(p)+(1-y)*log(1-p))  # -4.158883083 (same as MLE for balanced y)
+    SECTION("Firth penalized (logistf)") {
+        LogisticFitResult fit = LogisticRegressionLrt::fit(
+            X, Y, intercept_only, 1e-10, Penalize::Firth);
+
+        REQUIRE(fit.log_likelihood == Approx(-4.1588830834).margin(1e-6));
+        REQUIRE(fit.rank == 1);
+        REQUIRE(fit.converged);
+        REQUIRE(fit.penalize == Penalize::Firth);
+    }
 }
 
 // R commands used to generate the expected values below:
@@ -637,34 +789,77 @@ TEST_CASE("LogisticRegressionLrt empty vs intercept-only models",
     IndexList intercept;
     intercept.add(0);
 
-    // Empty predictors: eta = 0, p = 0.5, logL = -n*log(2) regardless of y.
-    LogisticFitResult fit_bal_empty =
-        LogisticRegressionLrt::fit(X_bal, y_bal, none);
-    REQUIRE(fit_bal_empty.log_likelihood == Approx(-8.0 * std::log(2.0)).margin(1e-6));
-    REQUIRE(fit_bal_empty.rank == 0);
+    SECTION("unpenalized (glm)") {
+        // Empty predictors: eta = 0, p = 0.5, logL = -n*log(2) regardless of y.
+        LogisticFitResult fit_bal_empty =
+            LogisticRegressionLrt::fit(X_bal, y_bal, none);
+        REQUIRE(fit_bal_empty.log_likelihood == Approx(-8.0 * std::log(2.0)).margin(1e-6));
+        REQUIRE(fit_bal_empty.rank == 0);
+        REQUIRE(fit_bal_empty.penalize == Penalize::None);
 
-    // Balanced y, intercept model: p_hat = 0.5 => logL = -n*log(2).
-    LogisticFitResult fit_bal_intercept =
-        LogisticRegressionLrt::fit(X_bal, y_bal, intercept);
-    REQUIRE(fit_bal_intercept.log_likelihood == Approx(-8.0 * std::log(2.0)).margin(1e-6));
-    REQUIRE(fit_bal_intercept.rank == 1);
+        // Balanced y, intercept model: p_hat = 0.5 => logL = -n*log(2).
+        LogisticFitResult fit_bal_intercept =
+            LogisticRegressionLrt::fit(X_bal, y_bal, intercept);
+        REQUIRE(fit_bal_intercept.log_likelihood == Approx(-8.0 * std::log(2.0)).margin(1e-6));
+        REQUIRE(fit_bal_intercept.rank == 1);
 
-    Eigen::MatrixXd X_imb(8, 1);
-    X_imb.col(0).setOnes();
-    Eigen::VectorXd y_imb(8);
-    y_imb << 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0;
+        Eigen::MatrixXd X_imb(8, 1);
+        X_imb.col(0).setOnes();
+        Eigen::VectorXd y_imb(8);
+        y_imb << 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0;
 
-    // Empty predictors: eta = 0, p = 0.5, logL = -n*log(2) even if y is imbalanced.
-    LogisticFitResult fit_imb_empty =
-        LogisticRegressionLrt::fit(X_imb, y_imb, none);
-    REQUIRE(fit_imb_empty.log_likelihood == Approx(-8.0 * std::log(2.0)).margin(1e-6));
-    REQUIRE(fit_imb_empty.rank == 0);
+        // Empty predictors: eta = 0, p = 0.5, logL = -n*log(2) even if y is imbalanced.
+        LogisticFitResult fit_imb_empty =
+            LogisticRegressionLrt::fit(X_imb, y_imb, none);
+        REQUIRE(fit_imb_empty.log_likelihood == Approx(-8.0 * std::log(2.0)).margin(1e-6));
+        REQUIRE(fit_imb_empty.rank == 0);
 
-    // Imbalanced y, intercept model: p_hat = 1/8 => logL = 7*log(7/8) + log(1/8).
-    LogisticFitResult fit_imb_intercept =
-        LogisticRegressionLrt::fit(X_imb, y_imb, intercept);
-    REQUIRE(fit_imb_intercept.log_likelihood == Approx(-3.0141613703).margin(1e-6));
-    REQUIRE(fit_imb_intercept.rank == 1);
+        // Imbalanced y, intercept model: p_hat = 1/8 => logL = 7*log(7/8) + log(1/8).
+        LogisticFitResult fit_imb_intercept =
+            LogisticRegressionLrt::fit(X_imb, y_imb, intercept);
+        REQUIRE(fit_imb_intercept.log_likelihood == Approx(-3.0141613703).margin(1e-6));
+        REQUIRE(fit_imb_intercept.rank == 1);
+    }
+
+    // R (logistf, Firth penalized fit; unpenalized logLik at Firth optimum):
+    //   library(logistf)
+    //   y_bal <- c(0,0,0,0,1,1,1,1); m<-logistf(y_bal~1)
+    //   b<-coef(m); eta<-rep(b,8); p<-plogis(eta); sum(y_bal*log(p)+(1-y_bal)*log(1-p))
+    //   # -5.545177444 (balanced => intercept 0)
+    //   y_imb <- c(0,0,0,0,0,0,0,1); m<-logistf(y_imb~1)
+    //   b<-coef(m); eta<-rep(b,8); p<-plogis(eta); sum(y_imb*log(p)+(1-y_imb)*log(1-p))
+    //   # -3.068010367
+    SECTION("Firth penalized (logistf)") {
+        LogisticFitResult fit_bal_empty =
+            LogisticRegressionLrt::fit(X_bal, y_bal, none, 1e-10, Penalize::Firth);
+        REQUIRE(fit_bal_empty.log_likelihood == Approx(-8.0 * std::log(2.0)).margin(1e-6));
+        REQUIRE(fit_bal_empty.rank == 0);
+        REQUIRE(fit_bal_empty.penalize == Penalize::Firth);
+
+        LogisticFitResult fit_bal_intercept =
+            LogisticRegressionLrt::fit(X_bal, y_bal, intercept, 1e-10, Penalize::Firth);
+        REQUIRE(fit_bal_intercept.log_likelihood == Approx(-8.0 * std::log(2.0)).margin(1e-5));
+        REQUIRE(fit_bal_intercept.rank == 1);
+        REQUIRE(fit_bal_intercept.penalize == Penalize::Firth);
+
+        Eigen::MatrixXd X_imb(8, 1);
+        X_imb.col(0).setOnes();
+        Eigen::VectorXd y_imb(8);
+        y_imb << 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0;
+
+        LogisticFitResult fit_imb_empty =
+            LogisticRegressionLrt::fit(X_imb, y_imb, none, 1e-10, Penalize::Firth);
+        REQUIRE(fit_imb_empty.log_likelihood == Approx(-8.0 * std::log(2.0)).margin(1e-6));
+        REQUIRE(fit_imb_empty.rank == 0);
+
+        LogisticFitResult fit_imb_intercept =
+            LogisticRegressionLrt::fit(X_imb, y_imb, intercept, 1e-10, Penalize::Firth);
+        // Firth shrinks the intercept toward 0: logLik is slightly lower than MLE (-3.01416)
+        // and higher than the empty model (-5.54518).
+        REQUIRE(fit_imb_intercept.log_likelihood == Approx(-3.068010367).margin(1e-5));
+        REQUIRE(fit_imb_intercept.rank == 1);
+        REQUIRE(fit_imb_intercept.penalize == Penalize::Firth);
+    }
 }
 
 // R: y <- c(0,0,0,1,1,1); x <- c(0,0,0,1,1,1); glm(y ~ x, family=binomial())
@@ -687,12 +882,32 @@ TEST_CASE("LogisticRegressionLrt handles a perfect predictor (separation)",
     full.add(0);
     full.add(1);
 
-    LogisticFitResult fit = LogisticRegressionLrt::fit(X, Y, full);
-    REQUIRE(std::isfinite(fit.log_likelihood));
-    REQUIRE(fit.log_likelihood <= 0.0);
-    REQUIRE(fit.log_likelihood > -1e-4); // R: logLik ≈ 0 (separation)
-    REQUIRE(fit.rank == 2);
-    REQUIRE(fit.converged);
+    SECTION("unpenalized (glm)") {
+        LogisticFitResult fit = LogisticRegressionLrt::fit(X, Y, full);
+        REQUIRE(std::isfinite(fit.log_likelihood));
+        REQUIRE(fit.log_likelihood <= 0.0);
+        REQUIRE(fit.log_likelihood > -1e-4); // R: logLik ≈ 0 (separation)
+        REQUIRE(fit.rank == 2);
+        REQUIRE(fit.converged);
+        REQUIRE(fit.penalize == Penalize::None);
+    }
+
+    // R (logistf, Firth penalized fit; Firth gives finite coefficients under separation):
+    //   library(logistf)
+    //   df <- data.frame(y=c(0,0,0,1,1,1), x=c(0,0,0,1,1,1))
+    //   m <- logistf(y~x, data=df)
+    //   b<-coef(m)  # (-1.94591, 3.89182) finite
+    //   X<-model.matrix(~x,df); eta<-as.vector(X%*%b); p<-plogis(eta)
+    //   sum(df$y*log(p)+(1-df$y)*log(1-p))  # -0.8011883557 (unpenalized at Firth optimum)
+    SECTION("Firth penalized (logistf)") {
+        LogisticFitResult fit = LogisticRegressionLrt::fit(
+            X, Y, full, 1e-10, Penalize::Firth);
+        REQUIRE(std::isfinite(fit.log_likelihood));
+        REQUIRE(fit.log_likelihood == Approx(-0.8011883557).margin(1e-4));
+        REQUIRE(fit.rank == 2);
+        REQUIRE(fit.converged);
+        REQUIRE(fit.penalize == Penalize::Firth);
+    }
 }
 
 TEST_CASE("LogisticRegressionLrt n_samples and svd_tolerance",
@@ -722,10 +937,23 @@ TEST_CASE("LogisticRegressionLrt with an all-zero selected column behaves like e
     IndexList zero_pred;
     zero_pred.add(1); // select only the zero column => rank 0
 
-    LogisticFitResult fit = LogisticRegressionLrt::fit(X, Y, zero_pred);
-    REQUIRE(fit.rank == 0);
-    REQUIRE(fit.log_likelihood == Approx(-6.0 * std::log(2.0)).margin(1e-6));
-    REQUIRE(fit.converged);
+    SECTION("unpenalized (glm)") {
+        LogisticFitResult fit = LogisticRegressionLrt::fit(X, Y, zero_pred);
+        REQUIRE(fit.rank == 0);
+        REQUIRE(fit.log_likelihood == Approx(-6.0 * std::log(2.0)).margin(1e-6));
+        REQUIRE(fit.converged);
+        REQUIRE(fit.penalize == Penalize::None);
+    }
+
+    // Firth: rank 0 => no parameter to optimize, same eta=0/logL=-n*log(2) path.
+    SECTION("Firth penalized (logistf)") {
+        LogisticFitResult fit = LogisticRegressionLrt::fit(
+            X, Y, zero_pred, 1e-10, Penalize::Firth);
+        REQUIRE(fit.rank == 0);
+        REQUIRE(fit.log_likelihood == Approx(-6.0 * std::log(2.0)).margin(1e-6));
+        REQUIRE(fit.converged);
+        REQUIRE(fit.penalize == Penalize::Firth);
+    }
 }
 
 // R commands for n=42 test (the C++ predictor columns are deterministic):
@@ -793,18 +1021,44 @@ TEST_CASE("LogisticRegressionLrt n=42 reduced=4cols full=7cols",
     full.add(6); // 7 columns: intercept + 6 predictors
 
     std::vector<IndexList> full_models{full};
-    std::vector<LrtResult> results = lrt.run(reduced, full_models);
 
-    REQUIRE(results.size() == 1);
-    const LrtResult& res = results.front();
-    // R: anova(mod_reduit, mod_complet, test = "Chisq")
-    //   Deviance = 7.7163, df = 3, p = 0.0522536
-    REQUIRE(res.deviance == Approx(7.7163).margin(1e-4));
-    REQUIRE(res.p_value == Approx(0.0522536).margin(1e-4));
-    // df_num = rank(full) - rank(reduced) = 7 - 4 = 3
-    REQUIRE(res.df_num == 3);
-    // df_den = n_samples - rank(full) = 42 - 7 = 35
-    REQUIRE(res.df_den == 35);
+    SECTION("unpenalized (glm)") {
+        std::vector<LrtResult> results = lrt.run(reduced, full_models);
+
+        REQUIRE(results.size() == 1);
+        const LrtResult& res = results.front();
+        // R: anova(mod_reduit, mod_complet, test = "Chisq")
+        //   Deviance = 7.7163, df = 3, p = 0.0522536
+        REQUIRE(res.deviance == Approx(7.7163).margin(1e-4));
+        REQUIRE(res.p_value == Approx(0.0522536).margin(1e-4));
+        // df_num = rank(full) - rank(reduced) = 7 - 4 = 3
+        REQUIRE(res.df_num == 3);
+        // df_den = n_samples - rank(full) = 42 - 7 = 35
+        REQUIRE(res.df_den == 35);
+    }
+
+    // R (logistf, Firth penalized fit; LRT on unpenalized logLik at Firth optimum):
+    //   library(logistf); n<-42; i<-0:(n-1)
+    //   X <- cbind(1, sin(i*0.3), cos(i*0.5), (i%%5)/5, sin(i*0.7)*0.5, cos(i*0.9)*0.5, ((i*3)%%7)/7)
+    //   beta <- c(0.0,0.8,-0.5,0.3,-0.2,0.1,-0.1); p<-1/(1+exp(-(X%*%beta)))
+    //   y <- as.numeric((i/n) < as.vector(p))
+    //   d<-data.frame(y=y,x1=X[,2],x2=X[,3],x3=X[,4],x4=X[,5],x5=X[,6],x6=X[,7])
+    //   m0<-logistf(y~x1+x2+x3,data=d); m1<-logistf(y~x1+x2+x3+x4+x5+x6,data=d)
+    //   ll <- function(m,y,X){b<-coef(m); eta<-as.vector(X%*%b); p<-plogis(eta); sum(y*log(p)+(1-y)*log(1-p))}
+    //   ll0<-ll(m0,y,model.matrix(~x1+x2+x3,d))   # -22.87271349
+    //   ll1<-ll(m1,y,model.matrix(~x1+x2+x3+x4+x5+x6,d)) # -19.24737814
+    //   2*(ll1-ll0)=7.25067069, pchisq(...,3,lower.tail=FALSE)=0.06432302413
+    SECTION("Firth penalized (logistf)") {
+        LogisticRegressionLrt lrt_firth(X, Y, 1e-10, Penalize::Firth);
+        std::vector<LrtResult> results = lrt_firth.run(reduced, full_models);
+
+        REQUIRE(results.size() == 1);
+        const LrtResult& res = results.front();
+        REQUIRE(res.deviance == Approx(7.25067069).margin(1e-3));
+        REQUIRE(res.p_value == Approx(0.06432302413).margin(1e-3));
+        REQUIRE(res.df_num == 3);
+        REQUIRE(res.df_den == 35);
+    }
 }
 
 // R commands for n=62 test (the C++ predictor columns are deterministic):
@@ -869,16 +1123,42 @@ TEST_CASE("LogisticRegressionLrt n=62 reduced=4cols full=7cols",
     full.add(6);
 
     std::vector<IndexList> full_models{full};
-    std::vector<LrtResult> results = lrt.run(reduced, full_models);
 
-    REQUIRE(results.size() == 1);
-    const LrtResult& res = results.front();
-    // R: anova(mod_reduit, mod_complet, test = "Chisq")
-    //   Deviance = 1.10285, df = 3, p = 0.776387
-    REQUIRE(res.deviance == Approx(1.10285).margin(1e-4));
-    REQUIRE(res.p_value == Approx(0.776387).margin(1e-4));
-    REQUIRE(res.df_num == 3);
-    REQUIRE(res.df_den == 55);
+    SECTION("unpenalized (glm)") {
+        std::vector<LrtResult> results = lrt.run(reduced, full_models);
+
+        REQUIRE(results.size() == 1);
+        const LrtResult& res = results.front();
+        // R: anova(mod_reduit, mod_complet, test = "Chisq")
+        //   Deviance = 1.10285, df = 3, p = 0.776387
+        REQUIRE(res.deviance == Approx(1.10285).margin(1e-4));
+        REQUIRE(res.p_value == Approx(0.776387).margin(1e-4));
+        REQUIRE(res.df_num == 3);
+        REQUIRE(res.df_den == 55);
+    }
+
+    // R (logistf, Firth penalized fit; LRT on unpenalized logLik at Firth optimum):
+    //   library(logistf); n<-62; i<-0:(n-1)
+    //   X <- cbind(1, sin(i*0.25), cos(i*0.4), (i%%6)/6, sin(i*0.6)*0.4, cos(i*0.8)*0.4, ((i*5)%%9)/9)
+    //   beta <- c(0.0,0.6,-0.4,0.2,-0.1,0.15,-0.05); p<-1/(1+exp(-(X%*%beta)))
+    //   y <- as.numeric((i/n) < as.vector(p))
+    //   d<-data.frame(y=y,x1=X[,2],x2=X[,3],x3=X[,4],x4=X[,5],x5=X[,6],x6=X[,7])
+    //   m0<-logistf(y~x1+x2+x3,data=d); m1<-logistf(y~x1+x2+x3+x4+x5+x6,data=d)
+    //   ll <- function(m,y,X){b<-coef(m); eta<-as.vector(X%*%b); p<-plogis(eta); sum(y*log(p)+(1-y)*log(1-p))}
+    //   ll0<-ll(m0,y,model.matrix(~x1+x2+x3,d))   # -40.40425275
+    //   ll1<-ll(m1,y,model.matrix(~x1+x2+x3+x4+x5+x6,d)) # -39.87656075
+    //   2*(ll1-ll0)=1.055383989, pchisq(...,3,lower.tail=FALSE)=0.787853986
+    SECTION("Firth penalized (logistf)") {
+        LogisticRegressionLrt lrt_firth(X, Y, 1e-10, Penalize::Firth);
+        std::vector<LrtResult> results = lrt_firth.run(reduced, full_models);
+
+        REQUIRE(results.size() == 1);
+        const LrtResult& res = results.front();
+        REQUIRE(res.deviance == Approx(1.055383989).margin(1e-3));
+        REQUIRE(res.p_value == Approx(0.787853986).margin(1e-3));
+        REQUIRE(res.df_num == 3);
+        REQUIRE(res.df_den == 55);
+    }
 }
 
 // R commands for multiple full models test (deterministic C++ columns):
@@ -952,30 +1232,71 @@ TEST_CASE("LogisticRegressionLrt multiple full models n=50",
     full3.add(5); // 6 columns
 
     std::vector<IndexList> full_models{full1, full2, full3};
-    std::vector<LrtResult> results = lrt.run(reduced, full_models);
 
-    REQUIRE(results.size() == 3);
+    SECTION("unpenalized (glm)") {
+        std::vector<LrtResult> results = lrt.run(reduced, full_models);
 
-    // R: anova(mod_reduit, mod_full1, test = "Chisq")
-    //   Deviance = 0.298295, df = 1, p = 0.584953
-    REQUIRE(results[0].deviance == Approx(0.298295).margin(1e-4));
-    REQUIRE(results[0].p_value == Approx(0.584953).margin(1e-4));
-    REQUIRE(results[0].df_num == 1);
-    REQUIRE(results[0].df_den == 47);
+        REQUIRE(results.size() == 3);
 
-    // R: anova(mod_reduit, mod_full2, test = "Chisq")
-    //   Deviance = 0.320878, df = 2, p = 0.85177
-    REQUIRE(results[1].deviance == Approx(0.320878).margin(1e-4));
-    REQUIRE(results[1].p_value == Approx(0.85177).margin(1e-4));
-    REQUIRE(results[1].df_num == 2);
-    REQUIRE(results[1].df_den == 46);
+        // R: anova(mod_reduit, mod_full1, test = "Chisq")
+        //   Deviance = 0.298295, df = 1, p = 0.584953
+        REQUIRE(results[0].deviance == Approx(0.298295).margin(1e-4));
+        REQUIRE(results[0].p_value == Approx(0.584953).margin(1e-4));
+        REQUIRE(results[0].df_num == 1);
+        REQUIRE(results[0].df_den == 47);
 
-    // R: anova(mod_reduit, mod_full3, test = "Chisq")
-    //   Deviance = 6.58556, df = 4, p = 0.159479
-    REQUIRE(results[2].deviance == Approx(6.58556).margin(1e-4));
-    REQUIRE(results[2].p_value == Approx(0.159479).margin(1e-4));
-    REQUIRE(results[2].df_num == 4);
-    REQUIRE(results[2].df_den == 44);
+        // R: anova(mod_reduit, mod_full2, test = "Chisq")
+        //   Deviance = 0.320878, df = 2, p = 0.85177
+        REQUIRE(results[1].deviance == Approx(0.320878).margin(1e-4));
+        REQUIRE(results[1].p_value == Approx(0.85177).margin(1e-4));
+        REQUIRE(results[1].df_num == 2);
+        REQUIRE(results[1].df_den == 46);
+
+        // R: anova(mod_reduit, mod_full3, test = "Chisq")
+        //   Deviance = 6.58556, df = 4, p = 0.159479
+        REQUIRE(results[2].deviance == Approx(6.58556).margin(1e-4));
+        REQUIRE(results[2].p_value == Approx(0.159479).margin(1e-4));
+        REQUIRE(results[2].df_num == 4);
+        REQUIRE(results[2].df_den == 44);
+    }
+
+    // R (logistf, Firth penalized fit; LRT on unpenalized logLik at Firth optimum):
+    //   library(logistf); n<-50; i<-0:(n-1)
+    //   X <- cbind(1, sin(i*0.2), cos(i*0.3), (i%%4)/4, sin(i*0.5)*0.3, cos(i*0.7)*0.3)
+    //   beta <- c(0.0,0.5,-0.3,0.2,-0.1,0.05); p<-1/(1+exp(-(X%*%beta)))
+    //   y <- as.numeric((i/n) < as.vector(p))
+    //   d<-data.frame(y=y,x1=X[,2],x2=X[,3],x3=X[,4],x4=X[,5],x5=X[,6])
+    //   m0<-logistf(y~x1,data=d); m1<-logistf(y~x1+x2,data=d)
+    //   m2<-logistf(y~x1+x2+x3,data=d); m3<-logistf(y~x1+x2+x3+x4+x5,data=d)
+    //   ll <- function(m,y,X){b<-coef(m); eta<-as.vector(X%*%b); p<-plogis(eta); sum(y*log(p)+(1-y)*log(1-p))}
+    //   ll0<-ll(m0,y,model.matrix(~x1,d))                 # -31.32131548
+    //   ll1<-ll(m1,y,model.matrix(~x1+x2,d))              # -31.17929755
+    //   ll2<-ll(m2,y,model.matrix(~x1+x2+x3,d))           # -31.17714084
+    //   ll3<-ll(m3,y,model.matrix(~x1+x2+x3+x4+x5,d))    # -28.16924251
+    //   d1=2*(ll1-ll0)=0.2840358605, p1=0.5940680897
+    //   d2=2*(ll2-ll0)=0.2883492855, p2=0.8657365402
+    //   d3=2*(ll3-ll0)=6.304145933,  p3=0.1775567067
+    SECTION("Firth penalized (logistf)") {
+        LogisticRegressionLrt lrt_firth(X, Y, 1e-10, Penalize::Firth);
+        std::vector<LrtResult> results = lrt_firth.run(reduced, full_models);
+
+        REQUIRE(results.size() == 3);
+
+        REQUIRE(results[0].deviance == Approx(0.2840358605).margin(1e-3));
+        REQUIRE(results[0].p_value == Approx(0.5940680897).margin(1e-3));
+        REQUIRE(results[0].df_num == 1);
+        REQUIRE(results[0].df_den == 47);
+
+        REQUIRE(results[1].deviance == Approx(0.2883492855).margin(1e-3));
+        REQUIRE(results[1].p_value == Approx(0.8657365402).margin(1e-3));
+        REQUIRE(results[1].df_num == 2);
+        REQUIRE(results[1].df_den == 46);
+
+        REQUIRE(results[2].deviance == Approx(6.304145933).margin(1e-3));
+        REQUIRE(results[2].p_value == Approx(0.1775567067).margin(1e-3));
+        REQUIRE(results[2].df_num == 4);
+        REQUIRE(results[2].df_den == 44);
+    }
 }
 
 // ===========================================================================

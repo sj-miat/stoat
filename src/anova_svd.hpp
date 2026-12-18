@@ -172,10 +172,18 @@ struct LrtResult {
 ///   anova(mod_reduit, mod_complet, test = "Chisq")
 class LogisticRegressionLrt {
 public:
+    /// Convergence threshold for the Dlib optimizer (objective delta stop).
+    static constexpr double kConvergenceThreshold = 1e-7;
+
     /// Build the logistic regression solver.
     /// svd_tolerance: relative threshold for singular values (default 1e-10).
+    /// penalize: penalization method (default Penalize::None).
+    /// convergence_threshold: Dlib optimizer convergence threshold
+    ///     (default kConvergenceThreshold = 1e-7).
     LogisticRegressionLrt(const Eigen::MatrixXd& X, const Eigen::VectorXd& Y,
-                          double svd_tolerance = 1e-10);
+                          double svd_tolerance = 1e-10,
+                          Penalize penalize = Penalize::None,
+                          double convergence_threshold = kConvergenceThreshold);
     ~LogisticRegressionLrt() = default;
 
     // Run one reduced model against several full models.
@@ -185,15 +193,23 @@ public:
 
     // Fit a single logistic regression model for the given column indices.
     static LogisticFitResult fit(const Eigen::MatrixXd& X,
-                            const Eigen::VectorXd& Y,
-                            const IndexList& indices,
-                            double svd_tolerance = 1e-10);
+                                 const Eigen::VectorXd& Y,
+                                 const IndexList& indices,
+                                 double svd_tolerance = 1e-10,
+                                 Penalize penalize = Penalize::None,
+                                 double convergence_threshold = kConvergenceThreshold);
 
     // Number of observations (rows of X).
     std::size_t n_samples() const noexcept;
 
     // SVD tolerance used for rank determination.
     double svd_tolerance() const noexcept;
+
+    // Penalization method used for fitting.
+    Penalize penalize() const noexcept;
+
+    // Convergence threshold used for the Dlib optimizer.
+    double convergence_threshold() const noexcept;
 
 private:
     LogisticFitResult fit(const IndexList& indices) const;
@@ -202,6 +218,8 @@ private:
     Eigen::VectorXd Y_binary_;  // recoded Y (0/1)
     const std::size_t n_;
     const double svd_tolerance_;
+    const Penalize penalize_;
+    const double convergence_threshold_;
 };
 
 /// Placeholder for a future constrained linear regression coefficient
