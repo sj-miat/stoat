@@ -179,7 +179,7 @@ public:
     /// svd_tolerance: relative threshold for singular values (default 1e-10).
     /// penalize: penalization method (default Penalize::None).
     /// convergence_threshold: Dlib optimizer convergence threshold
-    ///     (default kConvergenceThreshold = 1e-7).
+    ///     (default kConvergenceThreshold = 1e-8).
     LogisticRegressionLrt(const Eigen::MatrixXd& X, const Eigen::VectorXd& Y,
                           double svd_tolerance = 1e-10,
                           Penalize penalize = Penalize::None,
